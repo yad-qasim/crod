@@ -25,26 +25,17 @@ jobs:
       - name: Install Python dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt pyinstaller
+          pip install -r requirements.txt -r requirements-build.txt
 
-      # tesseract_bundle/ is gitignored (~40 MB of Apache-2.0 binaries), so the
-      # build recreates it from the UB-Mannheim Tesseract 5 install that the
-      # Chocolatey package ships.
+      # tesseract_bundle/ is gitignored because it contains large third-party
+      # binaries. The staging script copies only the runtime dependency closure
+      # and English OCR data instead of the full UB-Mannheim installer payload.
       - name: Install Tesseract 5
-        run: choco install tesseract --no-progress -y
+        # Keep this version aligned with the runtime files validated by tools/stage_tesseract.py.
+        run: choco install tesseract --version 5.4.0.20240606 --no-progress -y
 
       - name: Stage tesseract_bundle
-        shell: pwsh
-        run: |
-          $root = 'C:\Program Files\Tesseract-OCR'
-          if (-not (Test-Path $root)) { throw "Tesseract install not found at $root" }
-          New-Item -ItemType Directory -Force -Path tesseract_bundle | Out-Null
-          Copy-Item "$root\*" -Destination tesseract_bundle -Recurse -Force
-          # main.py points TESSERACT_CMD at <bundle>/tesseract.exe and
-          # tesseract_env.py derives TESSDATA_PREFIX as its sibling tessdata/.
-          foreach ($required in 'tesseract_bundle\tesseract.exe', 'tesseract_bundle\tessdata\eng.traineddata') {
-            if (-not (Test-Path $required)) { throw "Missing $required after staging" }
-          }
+        run: python tools/stage_tesseract.py
 
       # UPX is deliberately disabled in the spec: it is known to corrupt Qt DLLs,
       # and an oversized exe beats one that will not start.
@@ -59,13 +50,15 @@ jobs:
         env:
           QT_QPA_PLATFORM: offscreen
         run: |
-          $smoke = Start-Process -FilePath (Resolve-Path 'dist\Crod.exe') -ArgumentList '--profile', 'release-smoke' -WindowStyle Hidden -PassThru
+          $smoke = Start-Process -FilePath (Resolve-Path 'dist\Crod.exe') -WindowStyle Hidden -PassThru
           try {
             Start-Sleep -Seconds 20
             $smoke.Refresh()
             if ($smoke.HasExited) { throw "Crod exited during startup (code $($smoke.ExitCode))" }
           } finally {
-            if (-not $smoke.HasExited) { Stop-Process -Id $smoke.Id }
+            # PyInstaller one-file apps spawn a child copy of the same executable;
+            # kill the process tree so the smoke test cannot lock later build steps.
+            if (-not $smoke.HasExited) { taskkill /PID $smoke.Id /T /F | Out-Null }
           }
 
       - name: Verify build output

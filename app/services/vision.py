@@ -106,6 +106,18 @@ try:
         'fullecart2.png',
         'fullecart3.png'})
     _WHITE_TEXT_BRIGHTNESS_FLOOR = 190
+    # HUD text is white or only lightly resource-tinted, while the gold/elixir
+    # bars and resource icons behind it are much more saturated. Requiring a
+    # pale minimum channel plus a bounded channel spread keeps those bright
+    # backgrounds from merging into the glyph components.
+    _WHITE_TEXT_MIN_CHANNEL_FLOOR = 150
+    _WHITE_TEXT_CHANNEL_SPREAD_MAX = 80
+    # HUD digits can fragment into several small ink components after color
+    # separation. The legacy upper-area cutoff was needed when saturated bars
+    # were part of the ink mask, but now it can delete part of a glyph; keep only
+    # a conservative small-speck filter for top-right HUD numbers.
+    _HUD_CC_MIN_AREA_FRACTION = 0.5
+    _HUD_CC_MAX_AREA_DISABLED = 1_000_000_000
     _CC_INK_AREA_AT_BASELINE: Dict[str, Tuple[int, int]] = {
         ASPECT_16_9: (80, 500),
         ASPECT_16_10: (100, 600) }
@@ -708,21 +720,34 @@ Updates :class:`~app.config.Config` from ``screen_img`` so template paths match 
 
 
         @staticmethod
-        def preprocess_bw_ui_text(bgr, *, white_text = False, brightness_floor = None):
+        def preprocess_bw_ui_text(bgr, *, white_text = False, brightness_floor = None, reject_saturated_ink = False):
             '''
 Normalize high-contrast UI text to **black glyphs on white** (single channel, 0 / 255).
 
 ``white_text=False`` (default): dark glyphs on a light background (Otsu).
 ``white_text=True``: light glyphs on dark; only pixels with grayscale >=
-``brightness_floor`` (default :data:`_WHITE_TEXT_BRIGHTNESS_FLOOR`) count as ink
-(strict, no blur), then mapped to black-on-white.
+``brightness_floor`` (default :data:`_WHITE_TEXT_BRIGHTNESS_FLOOR`) count as ink.
+When ``reject_saturated_ink`` is true, bright pixels must also be pale/nearly
+neutral (white or lightly resource-tinted). That targeted mode prevents a bright
+gold/elixir HUD bar from becoming one large blob that connected-component
+filtering either keeps as noise or removes together with a glyph touching it.
+The result is mapped to black-on-white.
 '''
             if bgr is None or bgr.size == 0:
                 return bgr
             gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
             if white_text:
                 floor = _WHITE_TEXT_BRIGHTNESS_FLOOR if brightness_floor is None else max(0, min(255, int(brightness_floor)))
-                bright = np.where(gray >= floor, np.uint8(255), np.uint8(0))
+                if reject_saturated_ink:
+                    (blue, green, red) = cv2.split(bgr)
+                    channel_max = np.maximum(np.maximum(red, green), blue)
+                    channel_min = np.minimum(np.minimum(red, green), blue)
+                    channel_spread = channel_max - channel_min
+                    bright = np.where((gray >= floor)
+                                      & (channel_min >= _WHITE_TEXT_MIN_CHANNEL_FLOOR)
+                                      & (channel_spread <= _WHITE_TEXT_CHANNEL_SPREAD_MAX), np.uint8(255), np.uint8(0))
+                else:
+                    bright = np.where(gray >= floor, np.uint8(255), np.uint8(0))
                 binary = cv2.bitwise_not(bright)
                 return binary
             (_, binary) = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
@@ -923,7 +948,7 @@ Write Tesseract ``image_to_tsv`` and a word-level bounding-box overlay (mono / O
 
 
         @staticmethod
-        def _preprocess_ocr_region(screen_img, region, *, preprocess, white_text, brightness_floor, cc_filter_blobs, cc_min_area, cc_max_area, roi_upscale, save_preprocess_png):
+        def _preprocess_ocr_region(screen_img, region, *, preprocess, white_text, brightness_floor, cc_filter_blobs, cc_min_area, cc_max_area, roi_upscale, save_preprocess_png, reject_saturated_ink = False):
             '''
 Shared OCR preprocessing: ROI crop → optional BGR upscale → grayscale via
 :meth:`preprocess_bw_ui_text` (when ``preprocess``) → optional
@@ -956,7 +981,7 @@ pixel coords back to full-frame using ``inv = 1.0 / coord_scale`` and the offset
                     work = cv2.resize(work, (nw, nh), interpolation = cv2.INTER_LINEAR)
                     coord_scale = us
             if preprocess:
-                mono = VisionService.preprocess_bw_ui_text(work, white_text = white_text, brightness_floor = brightness_floor)
+                mono = VisionService.preprocess_bw_ui_text(work, white_text = white_text, brightness_floor = brightness_floor, reject_saturated_ink = reject_saturated_ink)
                 if cc_filter_blobs:
                     c_hi = cc_max_area
                     c_lo = cc_min_area
@@ -1096,7 +1121,7 @@ non-finite values are shown as ``?`` on the overlay.
 
 
         @staticmethod
-        def find_chars_ocr(screen_img, region = None, *, preprocess = True, white_text = False, tesseract_config = '--psm 6', cc_filter_blobs = False, cc_min_area = None, cc_max_area = None, brightness_floor = None, save_preprocess_png = None, roi_upscale = 1, ocr_debug_box_path = None, ocr_debug_boxes_png_path = None, psm10_glyph_confidence = False):
+        def find_chars_ocr(screen_img, region = None, *, preprocess = True, white_text = False, tesseract_config = '--psm 6', cc_filter_blobs = False, cc_min_area = None, cc_max_area = None, brightness_floor = None, save_preprocess_png = None, roi_upscale = 1, ocr_debug_box_path = None, ocr_debug_boxes_png_path = None, psm10_glyph_confidence = False, reject_saturated_ink = False):
             """
 Character-level OCR via :func:`pytesseract.image_to_boxes`.
 
@@ -1114,7 +1139,7 @@ with ``psm10_glyph_confidence``, labels include the estimated confidence.
             if pytesseract is None:
                 logger.error('pytesseract is not installed; pip install pytesseract and install the Tesseract OCR binary')
                 return []
-            prep = VisionService._preprocess_ocr_region(screen_img, region, preprocess = preprocess, white_text = white_text, brightness_floor = brightness_floor, cc_filter_blobs = cc_filter_blobs, cc_min_area = cc_min_area, cc_max_area = cc_max_area, roi_upscale = roi_upscale, save_preprocess_png = save_preprocess_png)
+            prep = VisionService._preprocess_ocr_region(screen_img, region, preprocess = preprocess, white_text = white_text, brightness_floor = brightness_floor, cc_filter_blobs = cc_filter_blobs, cc_min_area = cc_min_area, cc_max_area = cc_max_area, roi_upscale = roi_upscale, save_preprocess_png = save_preprocess_png, reject_saturated_ink = reject_saturated_ink)
             if prep is None:
                 return []
             (pil, mono, coord_scale, offset_x, offset_y) = prep
@@ -1424,6 +1449,26 @@ Sort left-to-right and union bounding boxes into one :class:`GroupedNumber`.
             if not cluster:
                 return GroupedNumber('', 0, 0, 0, 0, float('nan'))
             parts = sorted(cluster, key = (lambda b: b.left))
+
+            # Tesseract's box output can occasionally emit two overlapping glyphs
+            # for one printed digit (for example a narrow low-quality fragment
+            # beside the real digit). Concatenating both inflates the amount by a
+            # whole digit, while guessing either glyph can silently change the
+            # wallet. Treat substantial overlap as an ambiguous read instead;
+            # legitimate adjacent HUD digits have a visible gap or only a marginal
+            # overlap, and the caller's repeated-read safety gate can try again.
+            for (prev, part) in zip(parts, parts[1:]):
+                prev_right = prev.left + prev.width
+                part_right = part.left + part.width
+                overlap_x = min(prev_right, part_right) - max(prev.left, part.left)
+                prev_bottom = prev.top + prev.height
+                part_bottom = part.top + part.height
+                overlap_y = min(prev_bottom, part_bottom) - max(prev.top, part.top)
+                min_w = max(1, min(prev.width, part.width))
+                min_h = max(1, min(prev.height, part.height))
+                if overlap_x > min_w * 0.25 and overlap_y > min_h * 0.5:
+                    return GroupedNumber('', 0, 0, 0, 0, float('nan'))
+
             text = join_separator.join([ p.text.strip() for p in parts if p.text.strip() ])
             text = text.replace('l', '1')
             left = min([ p.left for p in parts ])
@@ -1436,7 +1481,7 @@ Sort left-to-right and union bounding boxes into one :class:`GroupedNumber`.
 
 
         @staticmethod
-        def extract_grouped_numbers_in_region(screen_img, region, *, min_confidence = 0, white_text = True, tesseract_config = None, y_tolerance_px = None, cc_filter_blobs = True, cc_min_area = None, cc_max_area = None, preprocess = True, save_preprocess_png = None, roi_upscale = HUD_TOP_RIGHT_NUMBERS_ROI_UPSCALE, ocr_debug_box_path = None, ocr_debug_boxes_png_path = None, psm10_glyph_confidence = False, hud_debug_char_clusters_out = None, allow_hud_ocr_debug = False):
+        def extract_grouped_numbers_in_region(screen_img, region, *, min_confidence = 0, white_text = True, tesseract_config = None, y_tolerance_px = None, cc_filter_blobs = True, cc_min_area = None, cc_max_area = None, preprocess = True, save_preprocess_png = None, roi_upscale = HUD_TOP_RIGHT_NUMBERS_ROI_UPSCALE, ocr_debug_box_path = None, ocr_debug_boxes_png_path = None, psm10_glyph_confidence = False, hud_debug_char_clusters_out = None, allow_hud_ocr_debug = False, reject_saturated_ink = False):
             '''
 **Pipeline:** ROI crop → optional BGR ``roi_upscale`` before binarize → grayscale via :meth:`preprocess_bw_ui_text` (``white_text``) →
 black/white mask inverted to ink on white → optional
@@ -1476,7 +1521,7 @@ with one inner list per Y-cluster (characters left-to-right) after clustering, f
             if not tesseract_config is None:
                 cfg = tesseract_config
             _ = min_confidence
-            chars = VisionService.find_chars_ocr(screen_img, region = region, preprocess = preprocess, white_text = white_text, tesseract_config = cfg, cc_filter_blobs = cc_filter_blobs, cc_min_area = cc_min_area, cc_max_area = cc_max_area, save_preprocess_png = save_preprocess_png, roi_upscale = roi_upscale, ocr_debug_box_path = ocr_debug_box_path, ocr_debug_boxes_png_path = ocr_debug_boxes_png_path, psm10_glyph_confidence = psm10_glyph_confidence)
+            chars = VisionService.find_chars_ocr(screen_img, region = region, preprocess = preprocess, white_text = white_text, tesseract_config = cfg, cc_filter_blobs = cc_filter_blobs, cc_min_area = cc_min_area, cc_max_area = cc_max_area, save_preprocess_png = save_preprocess_png, roi_upscale = roi_upscale, ocr_debug_box_path = ocr_debug_box_path, ocr_debug_boxes_png_path = ocr_debug_boxes_png_path, psm10_glyph_confidence = psm10_glyph_confidence, reject_saturated_ink = reject_saturated_ink)
             digit_chars = [ c for c in (chars or []) if c.text.isdigit() or c.text == 'l' ]  # [recovered: decompiler dropped the isdigit() disjunct; 'l' is kept because merge_numeric_cluster maps it to '1']
             if not digit_chars:
                 return []
@@ -1494,7 +1539,7 @@ with one inner list per Y-cluster (characters left-to-right) after clustering, f
 
 
         @staticmethod
-        def extract_top_right_hud_numbers(screen_img, *, min_confidence = 0, white_text = True, tesseract_config = None, y_tolerance_px = None, cc_filter_blobs = True, cc_min_area = None, cc_max_area = None, preprocess = True, save_preprocess_png = None, roi_upscale = HUD_TOP_RIGHT_NUMBERS_ROI_UPSCALE, ocr_debug_box_path = None, ocr_debug_boxes_png_path = None, psm10_glyph_confidence = False, hud_debug_char_clusters_out = None, allow_hud_ocr_debug = False):
+        def extract_top_right_hud_numbers(screen_img, *, min_confidence = 0, white_text = True, tesseract_config = None, y_tolerance_px = None, cc_filter_blobs = True, cc_min_area = None, cc_max_area = None, preprocess = True, save_preprocess_png = None, roi_upscale = HUD_TOP_RIGHT_NUMBERS_ROI_UPSCALE, ocr_debug_box_path = None, ocr_debug_boxes_png_path = None, psm10_glyph_confidence = False, hud_debug_char_clusters_out = None, allow_hud_ocr_debug = False, reject_saturated_ink = True):
             '''
 Full **top-right HUD** number pipeline on ``screen_img`` (see
 :meth:`extract_grouped_numbers_in_region`). ROI from :meth:`numbers_hud_roi_top_right`.
@@ -1511,7 +1556,13 @@ Default ``roi_upscale`` is :data:`HUD_TOP_RIGHT_NUMBERS_ROI_UPSCALE` (BGR enlarg
             cfg.set_target_size_from_frame(screen_img)
             (h_s, w_s) = screen_img.shape[:2]
             roi = VisionService.numbers_hud_roi_top_right(w_s, h_s)
-            return VisionService.extract_grouped_numbers_in_region(screen_img, roi, min_confidence = min_confidence, white_text = white_text, tesseract_config = tesseract_config, y_tolerance_px = y_tolerance_px, cc_filter_blobs = cc_filter_blobs, cc_min_area = cc_min_area, cc_max_area = cc_max_area, preprocess = preprocess, save_preprocess_png = save_preprocess_png, roi_upscale = roi_upscale, ocr_debug_box_path = ocr_debug_box_path, ocr_debug_boxes_png_path = ocr_debug_boxes_png_path, psm10_glyph_confidence = psm10_glyph_confidence, hud_debug_char_clusters_out = hud_debug_char_clusters_out, allow_hud_ocr_debug = allow_hud_ocr_debug)
+            if cc_filter_blobs:
+                (scaled_min, _scaled_max) = VisionService.scaled_cc_ink_bounds(w_s, h_s)
+                if cc_min_area is None:
+                    cc_min_area = max(1, int(round(scaled_min * _HUD_CC_MIN_AREA_FRACTION)))
+                if cc_max_area is None:
+                    cc_max_area = _HUD_CC_MAX_AREA_DISABLED
+            return VisionService.extract_grouped_numbers_in_region(screen_img, roi, min_confidence = min_confidence, white_text = white_text, tesseract_config = tesseract_config, y_tolerance_px = y_tolerance_px, cc_filter_blobs = cc_filter_blobs, cc_min_area = cc_min_area, cc_max_area = cc_max_area, preprocess = preprocess, save_preprocess_png = save_preprocess_png, roi_upscale = roi_upscale, ocr_debug_box_path = ocr_debug_box_path, ocr_debug_boxes_png_path = ocr_debug_boxes_png_path, psm10_glyph_confidence = psm10_glyph_confidence, hud_debug_char_clusters_out = hud_debug_char_clusters_out, allow_hud_ocr_debug = allow_hud_ocr_debug, reject_saturated_ink = reject_saturated_ink)
 
 
         @staticmethod

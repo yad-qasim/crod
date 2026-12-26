@@ -110,10 +110,11 @@ The suite covers wall threshold behavior, payment-currency selection, money conv
 
 ## Build the Windows executable
 
-Tesseract binaries are intentionally not committed. Create `tesseract_bundle/` from a Tesseract 5 installation, then run:
+Tesseract binaries are intentionally not committed. Install Tesseract 5 (for example, `winget install UB-Mannheim.TesseractOCR`), stage its minimal runtime, then build:
 
 ```bash
-pip install pyinstaller
+pip install -r requirements.txt -r requirements-build.txt
+python tools/stage_tesseract.py
 pyinstaller --noconfirm --clean Crod.spec
 ```
 

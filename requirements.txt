@@ -7,6 +7,6 @@ pytesseract==0.3.13
 Pillow==11.1.0
 pywin32==312
 
-# Tesseract itself is NOT a pip package: place a Tesseract 5 install (tesseract.exe,
-# its DLLs and tessdata/) in tesseract_bundle/ — see README.
-# Build the exe with: pyinstaller Crod.spec   (pip install pyinstaller)
+# Tesseract itself is NOT a pip package: stage a Tesseract 5 runtime with
+# tools/stage_tesseract.py before building — see README.
+# Build the exe with: pip install -r requirements-build.txt && pyinstaller Crod.spec

@@ -1,0 +1,3 @@
+# Windows executable build tooling. Kept separate because end users running from
+# source do not need PyInstaller.
+PyInstaller==6.22.3
