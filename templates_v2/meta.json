@@ -1,0 +1,78 @@
+{
+  "battle_tile.png": [
+    1187,
+    668
+  ],
+  "build_tile.png": [
+    1187,
+    668
+  ],
+  "find_match.png": [
+    1187,
+    668
+  ],
+  "attack_green.png": [
+    1187,
+    668
+  ],
+  "end_battle.png": [
+    1187,
+    668
+  ],
+  "next_btn.png": [
+    1187,
+    668
+  ],
+  "drawer_x.png": [
+    1187,
+    668
+  ],
+  "return_home.png": [
+    1187,
+    668
+  ],
+  "bar_goblin.png": [
+    1187,
+    668
+  ],
+  "bar_siege.png": [
+    1187,
+    668
+  ],
+  "bar_hero_k.png": [
+    1187,
+    668
+  ],
+  "bar_hero_q.png": [
+    1187,
+    668
+  ],
+  "bar_hero_p.png": [
+    1187,
+    668
+  ],
+  "bar_hero_w.png": [
+    1187,
+    668
+  ],
+  "bar_spell_a.png": [
+    1187,
+    668
+  ],
+  "bar_spell_b.png": [
+    1187,
+    668
+  ],
+  "bar_spell_c.png": [
+    1187,
+    668
+  ],
+  "bar_spell_d.png": [
+    1187,
+    668
+  ],
+  "try_again.png": [
+    2784,
+    1566
+  ]
+}
