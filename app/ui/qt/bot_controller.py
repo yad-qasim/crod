@@ -12,6 +12,7 @@ class BotController(QObject):
     statusChanged = Signal(str, bool)
     botStarted = Signal()
     botFinished = Signal(object)
+    scheduleFinished = Signal()
     runningChanged = Signal(bool)
     # Live village state from the bot thread: dict with any of
     # state/builders/lab/storages/note (missing keys = unchanged/unknown).
@@ -56,7 +57,7 @@ class BotController(QObject):
         self._sched = DailyScheduler(
             start_run, stop_run, self.is_running,
             status_cb = (lambda m: self.statusChanged.emit(m, False)),
-            finished_cb = (lambda : self.botFinished.emit(None)))
+            finished_cb = (lambda : self.scheduleFinished.emit()))
         self._sched.start()
         self.botStarted.emit()
         self.runningChanged.emit(True)
@@ -88,7 +89,11 @@ class BotController(QObject):
             except Exception as exc:
                 error_msg = str(exc)
                 logger.exception('Bot thread failed')
-            self.botFinished.emit(error_msg)
+            if _from_schedule:
+                if error_msg:
+                    self.statusChanged.emit(f'Scheduled block failed: {error_msg}', True)
+            else:
+                self.botFinished.emit(error_msg)
 
         self._bot_thread = threading.Thread(target = worker, daemon = True, name = 'BotThread')
         self.runningChanged.emit(True)
@@ -98,8 +103,10 @@ class BotController(QObject):
 
     def stop(self):
         if self._sched is not None:
+            # Keep the reference until its thread really exits. Clearing it here would
+            # make is_scheduled_running() false during the shutdown grace period and
+            # allow a new schedule to overlap the old one's final stop/cleanup.
             self._sched.stop()
-            self._sched = None
         self._bot.stop()
         self.statusChanged.emit('Stopping...', False)
 

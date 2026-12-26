@@ -39,6 +39,8 @@ try:
         ASPECT_16_9: (43, 80, 18) }
     _NUMBERS_REF_LINE_HEIGHT_PX = 30
     HUD_TOP_RIGHT_NUMBERS_ROI_UPSCALE = 3
+    AVAILABLE_LOOT_MAIN_PLAUSIBLE_MAX = 5_000_000
+    AVAILABLE_LOOT_DARK_PLAUSIBLE_MAX = 50_000
 
     @dataclass(frozen = True)
     class GroupedNumber:
@@ -218,14 +220,9 @@ Returns (center_x, center_y) or (None, None).
                 center_x = offset_x + max_loc[0] + t_w // 2
                 center_y = offset_y + max_loc[1] + t_h // 2
                 return (center_x, center_y)
-            except Exception:
-                e = None
-                logger.error(f'''Error in find_template: {e}''')
-                e = None
-                del e
+            except Exception as e:
+                logger.error('Error in find_template: %s', e)
                 return (None, None)
-                e = None
-                del e
 
 
 
@@ -265,14 +262,9 @@ Returns (None, None, confidence) if not found above threshold.
                 center_x = offset_x + max_loc[0] + t_w // 2
                 center_y = offset_y + max_loc[1] + t_h // 2
                 return (center_x, center_y, float(max_val))
-            except Exception:
-                e = None
-                logger.error(f'''Error in find_template_with_confidence: {e}''')
-                e = None
-                del e
+            except Exception as e:
+                logger.error('Error in find_template_with_confidence: %s', e)
                 return (None, None, 0)
-                e = None
-                del e
 
 
 
@@ -281,11 +273,6 @@ Returns (None, None, confidence) if not found above threshold.
             '''All non-overlapping template hits as ``(center_x, center_y)`` centers.'''
             matches = VisionService._find_template_matches(screen_img, template_name, threshold, region, max_matches = max_matches, suppress_pad_frac = suppress_pad_frac)
             return [ (int(left) + int(tw) // 2, int(top) + int(th) // 2) for left, top, tw, th, _score in matches ]
-            _score = None
-            th = None
-            tw = None
-            top = None
-            left = None
 
 
         @staticmethod
@@ -318,14 +305,9 @@ Returns (None, None, confidence) if not found above threshold.
                 center_x = offset_x + max_loc[0] + t_w // 2
                 center_y = offset_y + max_loc[1] + t_h // 2
                 return (float(max_val), center_x, center_y)
-            except Exception:
-                e = None
-                logger.error(f'''Error in _template_best_match ({template_name}): {e}''')
-                e = None
-                del e
+            except Exception as e:
+                logger.error('Error in _template_best_match (%s): %s', template_name, e)
                 return (0, None, None)
-                e = None
-                del e
 
 
 
@@ -467,7 +449,6 @@ plus per-hit yellow color verification.
                 crop = screen_img[y0:y1, x0:x1]
                 if VisionService.yellow_fraction(crop) < yellow_threshold:
                     continue
-                sorted(matches, key = (lambda m: m[4]), reverse = True)
                 return (int(left) + int(tw) // 2, int(top) + int(th) // 2)
             return (None, None)
 
@@ -490,7 +471,6 @@ plus per-hit pink color verification.
                 crop = screen_img[y0:y1, x0:x1]
                 if VisionService.pink_fraction(crop) < pink_threshold:
                     continue
-                sorted(matches, key = (lambda m: m[4]), reverse = True)
                 return (int(left) + int(tw) // 2, int(top) + int(th) // 2)
             return (None, None)
 
@@ -612,14 +592,9 @@ Best ``cv2.matchTemplate`` match: ``(left, top, t_w, t_h, score)``.
                 left = offset_x + max_loc[0]
                 top = offset_y + max_loc[1]
                 return (left, top, t_w, t_h, score)
-            except Exception:
-                e = None
-                logger.error(f'''Error in _match_template_top_left: {e}''')
-                e = None
-                del e
+            except Exception as e:
+                logger.error('Error in _match_template_top_left: %s', e)
                 return (None, None, None, None, 0)
-                e = None
-                del e
 
 
 
@@ -656,7 +631,6 @@ Best ``cv2.matchTemplate`` match: ``(left, top, t_w, t_h, score)``.
                     (_, max_val, _, max_loc) = cv2.minMaxLoc(work)
                     score = float(max_val)
                     if score < threshold:
-                        range(max(1, int(max_matches)))
                         return matches
                     left = offset_x + int(max_loc[0])
                     top = offset_y + int(max_loc[1])
@@ -669,14 +643,9 @@ Best ``cv2.matchTemplate`` match: ``(left, top, t_w, t_h, score)``.
                     x1 = min(work.shape[1], max_loc[0] + t_w + pad_x)
                     work[y0:y1, x0:x1] = 0
                 return matches
-            except Exception:
-                e = None
-                logger.error(f'''Error in _find_template_matches ({template_name}): {e}''')
-                e = None
-                del e
-                return None
-                e = None
-                del e
+            except Exception as e:
+                logger.error('Error in _find_template_matches (%s): %s', template_name, e)
+                return []
 
 
 
@@ -909,77 +878,46 @@ Write Tesseract ``image_to_tsv`` and a word-level bounding-box overlay (mono / O
 '''
             if tsv_path is None or boxes_png_path is None or pytesseract is None:
                 return None
-            if not tsv_path is None:
-
+            try:
                 ensure_dir(tsv_path.parent)
                 tsv_raw = pytesseract.image_to_tsv(pil_mono, config = tesseract_config)
                 tsv_path.write_text(tsv_raw, encoding = 'utf-8')
-                while not boxes_png_path is None:
-
-                    try:
-                        ensure_dir(boxes_png_path.parent)
-                        if mono_gray.ndim == 2:
-                            vis = cv2.cvtColor(mono_gray, cv2.COLOR_GRAY2BGR)
-                        else:
-                            vis = mono_gray.copy()
-                        texts = tess_data.get('text', [])
-                        n = len(texts)
-                        levels = tess_data.get('level')
-                        if levels or len(levels) < n:
-                            levels = [
-                                5] * n
-                        for i in range(n):
-                            lv = int(levels[i])
-                            left = int(tess_data['left'][i])
-                            top = int(tess_data['top'][i])
-                            ww = int(tess_data['width'][i])
-                            hh = int(tess_data['height'][i])
-                            if ww <= 0 or hh <= 0:
-                                continue
-                            conf = int(tess_data['conf'][i])
-                            if conf >= 60:
-                                color = (0, 220, 100)
-                            elif conf >= 30:
-                                color = (0, 200, 255)
-                            else:
-                                color = (60, 60, 255)
-                            cv2.rectangle(vis, (left, top), (left + ww - 1, top + hh - 1), color, 1)
-                            raw = (texts[i] or '').strip()
-                            if not raw:
-                                continue
-                            label = raw[:24] if len(raw) <= 24 else raw[:21] + '...'
-                            cv2.putText(vis, label, (left, max(0, top - 2)), cv2.FONT_HERSHEY_SIMPLEX, 0.45, color, 1, cv2.LINE_AA)
-                        cv2.imwrite(str(boxes_png_path), vis)
-                        return None
-
-                        try:
-                            return None
-                        except Exception:
-                            exc = None
-                            logger.warning('Could not write OCR debug TSV %s: %s', tsv_path, exc)
-                            exc = None
-                            del exc
-
-                        exc = None
-
-                        try:
-
-                            try:
-                                del exc
-                            except (TypeError, ValueError):
-                                lv = 5
-
-                        except (TypeError, ValueError):
-                            conf = -1
-
-                    except Exception:
-                        exc = None
-                        logger.warning('Could not write OCR debug boxes PNG %s: %s', boxes_png_path, exc)
-                        exc = None
-                        del exc
-                        return None
-                        exc = None
-                        del exc
+            except Exception as exc:
+                logger.warning('Could not write OCR debug TSV %s: %s', tsv_path, exc)
+            try:
+                ensure_dir(boxes_png_path.parent)
+                if mono_gray.ndim == 2:
+                    vis = cv2.cvtColor(mono_gray, cv2.COLOR_GRAY2BGR)
+                else:
+                    vis = mono_gray.copy()
+                texts = tess_data.get('text', [])
+                n = len(texts)
+                levels = tess_data.get('level') or [5] * n
+                if len(levels) < n:
+                    levels = list(levels) + [5] * (n - len(levels))
+                for i in range(n):
+                    left = int(tess_data['left'][i])
+                    top = int(tess_data['top'][i])
+                    ww = int(tess_data['width'][i])
+                    hh = int(tess_data['height'][i])
+                    if ww <= 0 or hh <= 0:
+                        continue
+                    conf = int(tess_data['conf'][i])
+                    if conf >= 60:
+                        color = (0, 220, 100)
+                    elif conf >= 30:
+                        color = (0, 200, 255)
+                    else:
+                        color = (60, 60, 255)
+                    cv2.rectangle(vis, (left, top), (left + ww - 1, top + hh - 1), color, 1)
+                    raw = (texts[i] or '').strip()
+                    if not raw:
+                        continue
+                    label = raw[:24] if len(raw) <= 24 else raw[:21] + '...'
+                    cv2.putText(vis, label, (left, max(0, top - 2)), cv2.FONT_HERSHEY_SIMPLEX, 0.45, color, 1, cv2.LINE_AA)
+                cv2.imwrite(str(boxes_png_path), vis)
+            except Exception as exc:
+                logger.warning('Could not write OCR debug boxes PNG %s: %s', boxes_png_path, exc)
 
 
 
@@ -1098,34 +1036,19 @@ very narrow glyphs (common for ``image_to_boxes``), which would falsely read as 
                     fc = float(c)
                     if math.isnan(best_any) or fc > best_any:
                         best_any = fc
-                    if raw == exp:
-                        pass
-                    elif exp and raw == exp[-1:]:
-                        pass
-
                     pri = 0
-                    if not pri > best_pri:
-                        if not pri == best_pri:
-                            continue
-                        if not math.isnan(best_c) and fc > float(best_c):
-                            continue
-                    best_pri = pri
-                    best_c = fc
-                2
+                    if exp and raw == exp:
+                        pri = 2
+                    elif exp and raw == exp[-1:]:
+                        pri = 1
+                    if pri > best_pri or (pri == best_pri and (math.isnan(best_c) or fc > float(best_c))):
+                        best_pri = pri
+                        best_c = fc
                 if not math.isnan(best_c):
                     return best_c
                 return best_any
             except (pytesseract.TesseractNotFoundError, OSError):
-
-                try:
-
-                    try:
-                        return None
-                    except (TypeError, ValueError, KeyError):
-                        math.nan
-
-                except (TypeError, ValueError):
-                    math.nan
+                return math.nan
 
 
 
@@ -1143,46 +1066,31 @@ non-finite values are shown as ``?`` on the overlay.
 '''
             if box_path is None or boxes_png_path is None or pytesseract is None:
                 return None
-            if not box_path is None:
-
+            try:
                 ensure_dir(box_path.parent)
                 box_path.write_text(raw_box_text, encoding = 'utf-8')
-                while not boxes_png_path is None:
-
-                    try:
-                        ensure_dir(boxes_png_path.parent)
-                        if mono_gray.ndim == 2:
-                            vis = cv2.cvtColor(mono_gray, cv2.COLOR_GRAY2BGR)
-                        else:
-                            vis = mono_gray.copy()
-                        color = (0, 220, 100)
-                        for i, row in enumerate(parsed_chars):
-                            (ch, left, top, right, bottom) = row
-                            cv2.rectangle(vis, (left, top), (right - 1, bottom - 1), color, 1)
-                            if not ch:
-                                continue
-                            cv2.putText(vis, str(ch), (left, max(0, top - 2)), cv2.FONT_HERSHEY_SIMPLEX, 0.45, color, 1, cv2.LINE_AA)  # [recovered from bytecode: label var was 'ch']
-                        cv2.imwrite(str(boxes_png_path), vis)
-                        return None
-
-                        try:
-                            return None
-                        except Exception:
-                            exc = None
-                            logger.warning('Could not write char-OCR debug box file %s: %s', box_path, exc)
-                            exc = None
-                            del exc
-
-                        exc = None
-                        del exc
-                    except Exception:
-                        exc = None
-                        logger.warning('Could not write char-OCR debug boxes PNG %s: %s', boxes_png_path, exc)
-                        exc = None
-                        del exc
-                        return None
-                        exc = None
-                        del exc
+            except Exception as exc:
+                logger.warning('Could not write char-OCR debug box file %s: %s', box_path, exc)
+            try:
+                ensure_dir(boxes_png_path.parent)
+                if mono_gray.ndim == 2:
+                    vis = cv2.cvtColor(mono_gray, cv2.COLOR_GRAY2BGR)
+                else:
+                    vis = mono_gray.copy()
+                color = (0, 220, 100)
+                for i, row in enumerate(parsed_chars):
+                    (ch, left, top, right, bottom) = row
+                    cv2.rectangle(vis, (left, top), (right - 1, bottom - 1), color, 1)
+                    if not ch:
+                        continue
+                    label = str(ch)
+                    if glyph_confidences is not None and i < len(glyph_confidences):
+                        conf = glyph_confidences[i]
+                        label = f'''{ch}:{int(conf)}''' if math.isfinite(conf) else f'''{ch}:?'''
+                    cv2.putText(vis, label, (left, max(0, top - 2)), cv2.FONT_HERSHEY_SIMPLEX, 0.45, color, 1, cv2.LINE_AA)
+                cv2.imwrite(str(boxes_png_path), vis)
+            except Exception as exc:
+                logger.warning('Could not write char-OCR debug boxes PNG %s: %s', boxes_png_path, exc)
 
 
 
@@ -1242,8 +1150,7 @@ with ``psm10_glyph_confidence``, labels include the estimated confidence.
                 if psm10_glyph_confidence and parsed_chars:
                     glyph_confs_for_vis = []
                     rebuilt = []
-                    for ch, l, t, r, b in zip(parsed_chars, chars):
-                        ob = None
+                    for (ch, l, t, r, b), ob in zip(parsed_chars, chars):
                         gc = VisionService._tesseract_single_glyph_confidence_psm10(mono, l, t, r, b, expected_char = ch)
                         glyph_confs_for_vis.append(gc)
                         rebuilt.append(OcrWordBox(ob.left, ob.top, ob.width, ob.height, ob.text, gc))
@@ -1252,11 +1159,7 @@ with ``psm10_glyph_confidence``, labels include the estimated confidence.
                 return chars
             except pytesseract.TesseractNotFoundError:
                 VisionService._log_tesseract_missing()
-
-                try:
-                    return None
-                except ValueError:
-                    []
+                return []
 
 
 
@@ -1336,12 +1239,7 @@ Returns:
                 return words
             except pytesseract.TesseractNotFoundError:
                 VisionService._log_tesseract_missing()
-
-                try:
-                    return None
-                except (ValueError, TypeError):
-                    []
-                    conf = -1
+                return []
 
 
 
@@ -1465,7 +1363,6 @@ When ``save_debug_preprocess`` is ``True``, writes the binarized ROI to
                 return None
             best = max(matches, key = (lambda b: b.top + b.height))
             return best.center
-            b = None
 
 
         @staticmethod
@@ -1504,7 +1401,6 @@ differ by at most ``y_tolerance`` px.
                     if not abs(cy[i] - cy[j]) <= tol:
                         continue
                     union(i, j)
-            range(n)
             groups = { }
             for i in range(n):
                 r = find(i)
@@ -1514,7 +1410,6 @@ differ by at most ``y_tolerance`` px.
                 cl.sort(key = (lambda b: b.left))
             out.sort(key = (lambda cl: VisionService._ocr_word_y_center(cl[0])))
             return out
-            i = None
 
 
         @staticmethod
@@ -1538,7 +1433,6 @@ Sort left-to-right and union bounding boxes into one :class:`GroupedNumber`.
             confs = [ float(p.confidence) for p in parts if not math.isnan(float(p.confidence)) ]  # [recovered: decompiler dropped the `not`, keeping only NaN confidences]
             conf = float(sum(confs) / len(confs)) if confs else float('nan')
             return GroupedNumber(text = text, left = left, top = top, width = max(1, right - left), height = max(1, bottom - top), confidence = conf)
-            p = None
 
 
         @staticmethod
@@ -1597,9 +1491,6 @@ with one inner list per Y-cluster (characters left-to-right) after clustering, f
                 for cl in clusters:
                     hud_debug_char_clusters_out.append(sorted(cl, key = (lambda b: b.left)))
             return [ VisionService.merge_numeric_cluster(cl, join_separator = '') for cl in clusters ]
-            c = None
-            c = None
-            cl = None
 
 
         @staticmethod
@@ -1636,15 +1527,9 @@ elixir left‑to‑right in the OCR ROI — take clusters sorted by horizontal c
                 return None
 
             try:
-                v = int(digits)
+                return int(digits)
             except ValueError:
                 return None
-            # a stray digit glued onto the counter (icon/progress artifact)
-            # inflates the read past the ~21M storage cap — drop trailing
-            # digits until it is plausible again
-            while v > 25000000:
-                v //= 10
-            return v
 
 
 
@@ -1670,6 +1555,35 @@ fewer than three numeric clusters are available.
             if len(scored) < 3:
                 return None
             return (scored[0][1], scored[1][1], scored[2][1])
+
+
+        @staticmethod
+        def parse_available_loot_triplet(groups):
+            '''Enemy available-loot rows in vertical order.
+
+            Low-level/enemy bases can omit the dark-elixir row entirely when it is zero.
+            Unlike the home HUD, two verified rows therefore mean ``(gold, elixir, 0)``
+            rather than an unreadable wallet.
+            '''
+            scored = []
+            for g in groups:
+                v = VisionService.parse_loot_amount_from_grouped_text(g.text)
+                if v is None:
+                    continue
+                cy = float(g.top) + float(g.height) * 0.5
+                scored.append((cy, v))
+            scored.sort(key = (lambda t: t[0]))
+            if len(scored) >= 3:
+                triplet = (scored[0][1], scored[1][1], scored[2][1])
+            elif len(scored) == 2:
+                triplet = (scored[0][1], scored[1][1], 0)
+            else:
+                return None
+            if (triplet[0] > AVAILABLE_LOOT_MAIN_PLAUSIBLE_MAX
+                    or triplet[1] > AVAILABLE_LOOT_MAIN_PLAUSIBLE_MAX
+                    or triplet[2] > AVAILABLE_LOOT_DARK_PLAUSIBLE_MAX):
+                return None
+            return triplet
 
 
         @staticmethod

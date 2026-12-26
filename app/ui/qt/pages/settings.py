@@ -13,6 +13,16 @@ from app.utils.profile_settings_store import EARTHQUAKE_METHOD_OPTIONS, RESERVE_
 from app.utils.window_settings_store import clear_window_selection, load_window_selection, save_window_selection
 logger = setup_logger('SettingsPage')
 
+
+def _candidate_matches_selection(cand, saved):
+    '''True when an enumerated window satisfies the non-empty fields of a saved pin.'''
+    if saved.title.strip() and cand.title.strip().lower() != saved.title.strip().lower():
+        return False
+    if saved.top_class and cand.top_class != saved.top_class:
+        return False
+    return True
+
+
 class WindowInfoDialog(QDialog):
     '''Read-only view of every child window/surface under a selected top-level window.'''
 
@@ -85,6 +95,7 @@ class SettingsPage(QWidget):
         layout.addStretch()
         scroll.setWidget(content)
         outer.addWidget(scroll)
+        self._reload_earthquake()
 
 
     def _build_earthquake_card(self):
@@ -99,8 +110,10 @@ class SettingsPage(QWidget):
         wall_hint.setStyleSheet(f'''color: {TOKENS['text_muted']};''')
         card.card_layout.addWidget(wall_hint)
         wall_row = QHBoxLayout()
-        self._wall_threshold = QSpinBox()
-        self._wall_threshold.setRange(0, WALL_UPGRADE_THRESHOLD_M_MAX)
+        self._wall_threshold = QDoubleSpinBox()
+        self._wall_threshold.setRange(0.0, float(WALL_UPGRADE_THRESHOLD_M_MAX))
+        self._wall_threshold.setDecimals(1)
+        self._wall_threshold.setSingleStep(0.5)
         self._wall_threshold.setSuffix('M')
         self._wall_threshold.setFixedWidth(88)
         wall_row.addWidget(self._wall_threshold)
@@ -119,6 +132,7 @@ class SettingsPage(QWidget):
         self._wall_cost.setDecimals(1)
         self._wall_cost.setSingleStep(0.1)
         self._wall_cost.setRange(0, WALL_COST_M_MAX)
+        self._wall_cost.setSuffix('M')
         self._wall_cost.setFixedWidth(88)
         level_row.addWidget(self._wall_cost)
         level_unit = QLabel('M gold or elixir')
@@ -127,13 +141,15 @@ class SettingsPage(QWidget):
         level_row.addStretch()
         card.card_layout.addLayout(level_row)
         card.card_layout.addWidget(SectionTitle('Min loot to attack'))
-        loot_hint = QLabel('Skip bases offering less than this combined gold + elixir (the bot presses Next). 0 = attack anything. Each skip costs the Find a Match fee.')
+        loot_hint = QLabel('Skip bases offering less than this combined gold + elixir (the bot presses Next). Unreadable loot is skipped too; after 20 skips Crod attacks anyway. 0 = attack anything. Each skip costs the Find a Match fee.')
         loot_hint.setWordWrap(True)
         loot_hint.setStyleSheet(f'''color: {TOKENS['text_muted']};''')
         card.card_layout.addWidget(loot_hint)
         loot_row = QHBoxLayout()
-        self._min_loot = QSpinBox()
-        self._min_loot.setRange(0, 20)
+        self._min_loot = QDoubleSpinBox()
+        self._min_loot.setRange(0.0, 20.0)
+        self._min_loot.setDecimals(1)
+        self._min_loot.setSingleStep(0.5)
         self._min_loot.setSuffix('M')
         self._min_loot.setFixedWidth(88)
         loot_row.addWidget(self._min_loot)
@@ -143,7 +159,7 @@ class SettingsPage(QWidget):
         loot_row.addStretch()
         card.card_layout.addLayout(loot_row)
         card.card_layout.addWidget(SectionTitle('Upgrade order'))
-        order_hint = QLabel('Priciest first soaks full storages into the biggest jobs (best when the bot farms loot faster than builders free up). Dark elixir upgrades (heroes) always get first claim either way.')
+        order_hint = QLabel('Priciest first soaks full storages into the biggest jobs (best when the bot farms loot faster than builders free up). Dark elixir hero upgrades get first claim in priciest mode; cheapest first compares costs literally.')
         order_hint.setWordWrap(True)
         order_hint.setStyleSheet(f'''color: {TOKENS['text_muted']};''')
         card.card_layout.addWidget(order_hint)
@@ -249,9 +265,9 @@ class SettingsPage(QWidget):
         idx = self._earthquake.findText(settings.earthquake_method)
         if idx >= 0:
             self._earthquake.setCurrentIndex(idx)
-        self._wall_threshold.setValue(int(round(settings.wall_upgrade_threshold_m)))
-        self._wall_cost.setValue(settings.wall_cost_m)
-        self._min_loot.setValue(int(round(settings.min_loot_m)))
+        self._wall_threshold.setValue(float(settings.wall_upgrade_threshold_m))
+        self._wall_cost.setValue(float(settings.wall_cost_m))
+        self._min_loot.setValue(float(settings.min_loot_m))
         self._reserve_builders.setValue(settings.reserve_builders)
         self._upgrade_order.setCurrentIndex(1 if settings.upgrade_order == 'cheapest' else 0)
 
@@ -292,9 +308,7 @@ class SettingsPage(QWidget):
                 self._window_list.addItem(item)
                 if not saved.is_set():
                     continue
-                if not cand.title.strip().lower() == saved.title.strip().lower():
-                    continue
-                if not saved.top_class and cand.top_class == saved.top_class:
+                if not _candidate_matches_selection(cand, saved):
                     continue
                 selected_row = i
             if selected_row >= 0:
@@ -307,15 +321,12 @@ class SettingsPage(QWidget):
                 self._window_status.setText('Using auto-detect.')
             self._update_window_buttons()
             return None
-        except Exception:
-            exc = None
-            logger.warning(f'''Could not enumerate windows: {exc}''')
+        except Exception as exc:
+            logger.warning('Could not enumerate windows: %s', exc, exc_info = True)
             self._candidates = []
-            exc = None
-            del exc
-
-        exc = None
-        del exc
+            self._window_list.clear()
+            self._window_status.setText('Could not enumerate windows. Press Refresh to try again.')
+            self._update_window_buttons()
 
 
     def _muted_brush(self):
@@ -349,10 +360,9 @@ class SettingsPage(QWidget):
 
         try:
             for d in ws.enumerate_descendants(cand.top_hwnd):
-                if not d.cls.lower() == 'subwin':
-                    continue
-                sub_size = (d.width, d.height)
-                ws.enumerate_descendants(cand.top_hwnd)
+                if d.cls.lower() == 'subwin':
+                    sub_size = (d.width, d.height)
+                    break
             (sw, sh) = surface_size
             lines = [
                 f'''Capture target {cand.child_class}: {self._aspect_label(sw, sh)}''']
@@ -364,14 +374,10 @@ class SettingsPage(QWidget):
                 lines.append('Surface OK to use.')
             self._window_status.setText('\n'.join(lines))
             return None
-        except Exception:
-            exc = None
-            logger.warning(f'''Could not inspect subWin: {exc}''')
-            exc = None
-            del exc
-
-        exc = None
-        del exc
+        except Exception as exc:
+            logger.warning('Could not inspect subWin: %s', exc, exc_info = True)
+            self._window_status.setText('Could not inspect the inner game surface.')
+            return None
 
 
     def _on_switch_display_169(self):
@@ -407,15 +413,10 @@ class SettingsPage(QWidget):
             descendants = WindowService().enumerate_descendants(cand.top_hwnd)
             WindowInfoDialog(self.window(), cand, descendants).exec()
             return None
-        except Exception:
-            exc = None
-            logger.warning(f'''Could not enumerate descendants: {exc}''')
-            descendants = []
-            exc = None
-            del exc
-
-        exc = None
-        del exc
+        except Exception as exc:
+            logger.warning('Could not enumerate descendants: %s', exc, exc_info = True)
+            self._window_status.setText('Could not inspect child windows for this selection.')
+            return None
 
 
     def _on_use_window(self):

@@ -1,5 +1,7 @@
+import json
 import os
 import sys
+import tempfile
 from pathlib import Path
 
 def get_resource_path(relative_path):
@@ -50,3 +52,39 @@ Return ``templates/<16_10|16_9>/…`` for the active aspect (see :class:`app.con
 def ensure_dir(path):
     '''Ensure a directory exists.'''
     path.mkdir(parents = True, exist_ok = True)
+
+
+def write_json_atomic(path, payload):
+    '''Write JSON without leaving a truncated file behind on crash/power loss.'''
+    ensure_dir(path.parent)
+    tmp_name = None
+    try:
+        with tempfile.NamedTemporaryFile('w', encoding='utf-8', dir=path.parent,
+                                         prefix=path.name + '.', suffix='.tmp', delete=False) as fh:
+            tmp_name = fh.name
+            json.dump(payload, fh, indent=2)
+            fh.write('\n')
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_name, path)
+    finally:
+        if tmp_name:
+            try:
+                os.unlink(tmp_name)
+            except FileNotFoundError:
+                pass
+
+
+def prune_debug_frames(directory, keep=100):
+    '''Bound the diagnostic frame folder so long-running production use cannot fill the disk.'''
+    try:
+        files = [p for p in directory.iterdir()
+                 if p.is_file() and p.suffix.lower() in ('.jpg', '.jpeg', '.png')]
+        files.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+        for old in files[max(0, int(keep)):]:
+            try:
+                old.unlink()
+            except OSError:
+                pass
+    except OSError:
+        pass

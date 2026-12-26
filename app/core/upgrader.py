@@ -123,11 +123,12 @@ def _dump_debug_frame(frame, prefix):
     '''Save a frame to the debug dir; returns the path or None. Never raises.'''
     try:
         import cv2 as _cv2
-        from app.utils.common import get_user_app_data_dir
+        from app.utils.common import get_user_app_data_dir, prune_debug_frames
         dbg = get_user_app_data_dir() / 'debug'
         dbg.mkdir(parents = True, exist_ok = True)
         path = dbg / f'''{prefix}_{int(time.time())}.jpg'''
         _cv2.imwrite(str(path), frame, [_cv2.IMWRITE_JPEG_QUALITY, 88])
+        prune_debug_frames(dbg)
         logger.info('Upgrade exec: frame saved to %s', path)
         return path
     except Exception:

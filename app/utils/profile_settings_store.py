@@ -4,13 +4,13 @@ import json
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
-from app.utils.common import ensure_dir, get_user_app_data_dir
+from app.utils.common import ensure_dir, get_user_app_data_dir, write_json_atomic
 EARTHQUAKE_METHOD_CURVE = 'Curve Placement'
 EARTHQUAKE_METHOD_RANDOM = 'Random Placement'
 EARTHQUAKE_METHOD_OPTIONS = (EARTHQUAKE_METHOD_CURVE, EARTHQUAKE_METHOD_RANDOM)
 SETTINGS_FILENAME = 'settings.json'
 WALL_UPGRADE_THRESHOLD_M_DEFAULT = 3
-WALL_UPGRADE_THRESHOLD_M_MAX = 20
+WALL_UPGRADE_THRESHOLD_M_MAX = 25
 WALL_COST_M_DEFAULT = 4.0
 WALL_COST_M_MAX = 25.0
 RESERVE_BUILDERS_DEFAULT = 1
@@ -49,8 +49,7 @@ def _normalize_earthquake_method(raw):
 
 def _normalize_wall_threshold_m(raw):
     '''Millions of gold/elixir that trigger wall upgrades; 0 = only when storages are full.
-    Fractional values allowed (0.5 = 500k) — the UI spinbox is int-only but JSON may
-    hold a float.'''
+    Fractional values allowed (0.5 = 500k) so the trigger and wallet math stay exact.'''
     try:
         value = float(raw)
     except (TypeError, ValueError):
@@ -125,4 +124,4 @@ def save_profile_settings(settings):
         upgrade_order = _normalize_upgrade_order(getattr(settings, 'upgrade_order', UPGRADE_ORDER_PRICIEST)),
         min_loot_m = _normalize_min_loot_m(getattr(settings, 'min_loot_m', 1.0)))
     payload = asdict(normalized)
-    path.write_text(json.dumps(payload, indent = 2), encoding = 'utf-8')
+    write_json_atomic(path, payload)

@@ -8,8 +8,8 @@ from typing import Callable, List, Optional, Tuple
 from app.config import ASPECT_16_10, ASPECT_16_9, Config
 from app.core.strategies import AttackStrategy, EdragStrategy, TroopSpamStrategy, _EDRAG_DELAY
 from app.core.upgrader import AUTO_UPGRADE_MODES, LIVE_UPGRADE_MODES, MODE_OFF, UpgradeAdvisor
-from app.core.village_state import read_hud_triplet_stable, read_village_state, read_village_state_stable
-from app.core.wall_money import normalize_wall_cost_digits, resource_can_pay, valid_resource_amount, wallet_can_afford, wall_threshold_reached
+from app.core.village_state import plausible_hud_triplet, read_hud_triplet_stable, read_village_state, read_village_state_stable
+from app.core.wall_money import WALL_COST_CAP, normalize_wall_cost_digits, preferred_wall_payment_resource, resource_can_pay, valid_resource_amount, wallet_can_afford, wall_threshold_reached
 from app.services.input import InputService
 from app.services.vision import BOTTOM_HALF_BOT_TEMPLATES, TOP_HALF_BOT_TEMPLATES, VisionService
 from app.services.window import WindowService
@@ -55,11 +55,33 @@ _IDLE_RECHECK_SECONDS = 300  # while idling (storages full, nothing startable): 
 # Loot-tracker plausibility caps per snapshot interval (one battle): a raid tops out
 # well under these even with boosts — anything larger is an OCR misread that slipped
 # past the ≥0 filter (live repro: "+15.5M elixir" in one battle).
-_LOOT_DELTA_MAX_MAIN = 3000000
+_LOOT_DELTA_MAX_MAIN = 4500000
 _LOOT_DELTA_MAX_DARK = 50000
 _WALL_MENU_SCROLL_BASELINE: dict[str, tuple[int, int]] = {
     ASPECT_16_9: (1305, 605),
     ASPECT_16_10: (1305, 672) }
+
+
+def loot_gate_allows(triplet, minimum_combined):
+    '''True only when the available loot is verified against the configured gate.
+
+    An unreadable panel is not evidence of enough loot. Callers may still attack after
+    their skip budget is exhausted, but one OCR failure must not silently bypass the
+    user's minimum on the first base.
+    '''
+    try:
+        minimum = max(0, int(minimum_combined or 0))
+    except (TypeError, ValueError, OverflowError):
+        minimum = 0
+    if minimum <= 0:
+        return True
+    if triplet is None:
+        return False
+    try:
+        return int(triplet[0]) + int(triplet[1]) >= minimum
+    except (TypeError, ValueError, IndexError):
+        return False
+
 
 class Bot:
     '''Main Bot Logic.'''
@@ -172,6 +194,8 @@ class Bot:
         self._last_hud_triplet = None
         self._gold_pinned = False
         self._elixir_pinned = False
+        self._gold_same_reads = 0
+        self._elixir_same_reads = 0
 
 
     def _emit_loot_update(self):
@@ -213,8 +237,12 @@ wall upgrades for the first pre-Attack snapshot that would otherwise count as an
         # full-storage icons fire from ~85% up, so they alone must not idle the
         # bot away from real remaining headroom.
         if prev is not None:
-            self._gold_pinned = cur_g == prev[0]
-            self._elixir_pinned = cur_el == prev[1]
+            self._gold_same_reads = getattr(self, '_gold_same_reads', 0) + 1 if cur_g == prev[0] else 0
+            self._elixir_same_reads = getattr(self, '_elixir_same_reads', 0) + 1 if cur_el == prev[1] else 0
+            # One identical pair can be a no-loot/failed attack or an OCR coincidence.
+            # Require repeated agreement before treating a moving storage as truly capped.
+            self._gold_pinned = self._gold_same_reads >= 2
+            self._elixir_pinned = self._elixir_same_reads >= 2
         skipped_due_to_negative_delta = False
         if not prev is None:
             (lg, le, ld) = prev
@@ -537,11 +565,29 @@ deselect, which would eat the upcoming Attack click.'''
         '''
         trip = self._read_hud_triplet_stable()
         if (trip is None or not valid_resource_amount(trip[0]) or not valid_resource_amount(trip[1])) and fallback_frame is not None:
+            # The already-captured clean home frame may serve as the FIRST vote, but
+            # never as the only vote: wall money requires the same consecutive-read
+            # agreement as every other wallet read.
             groups = VisionService.extract_top_right_hud_numbers(fallback_frame)
-            trip2 = VisionService.parse_hud_resources_triplet(groups)
-            if trip2 is not None:
-                trip = trip2
-        if trip is None or not valid_resource_amount(trip[0]) or not valid_resource_amount(trip[1]):
+            candidate = VisionService.parse_hud_resources_triplet(groups)
+            if candidate is not None:
+                for attempt in range(3):
+                    if attempt and self.stop_event.wait(0.25):
+                        break
+                    frame = self.window.screenshot()
+                    if frame is None:
+                        continue
+                    groups = VisionService.extract_top_right_hud_numbers(frame)
+                    fresh = VisionService.parse_hud_resources_triplet(groups)
+                    if fresh is None:
+                        candidate = None
+                        break
+                    if fresh == candidate:
+                        trip = fresh
+                        break
+                    candidate = fresh
+        if (trip is None or not valid_resource_amount(trip[0]) or not valid_resource_amount(trip[1])
+                or not plausible_hud_triplet(trip)):
             return None
         return [int(trip[0]), int(trip[1])]
 
@@ -791,7 +837,11 @@ deselect, which would eat the upcoming Attack click.'''
 
     def _dump_debug_frame(self, frame, tag):
         try:
-            cv2.imwrite(f'debug_v2/dump_{tag}_{int(time.time())}.png', frame)
+            from app.utils.common import get_user_app_data_dir, prune_debug_frames
+            dbg = get_user_app_data_dir() / 'debug'
+            dbg.mkdir(parents=True, exist_ok=True)
+            cv2.imwrite(str(dbg / f'dump_{tag}_{int(time.time() * 1000)}.png'), frame)
+            prune_debug_frames(dbg)
         except Exception:
             pass
 
@@ -1043,7 +1093,7 @@ deselect, which would eat the upcoming Attack click.'''
         # reject only when two clean clusters agree it isn't the target; single
         # garbage reads (struck price, icon noise) must not reject a good bar.
         if target_cost and bar_costs and target_cost not in [v for v, _x, _y in bar_costs]:
-            clean = [v for v, _x, _y in bar_costs if 100000 <= v < 20000000]
+            clean = [v for v, _x, _y in bar_costs if 100000 <= v <= WALL_COST_CAP]
             if len(clean) >= 2 and len(set(clean)) == 1:
                 logger.info('Wall upgrade: both buttons read %s, want %s — wrong wall row, skipping',
                             clean[0], target_cost)
@@ -1059,10 +1109,32 @@ deselect, which would eat the upcoming Attack click.'''
         matches = sorted((cx2, cy2) for v, cx2, cy2 in bar_costs
                          if target_cost and v == target_cost)
         if matches:
-            if resource_can_pay(elixir, target_cost):
-                pick = ('elixir', *matches[-1])
-            elif resource_can_pay(gold, target_cost):
-                pick = ('gold', *matches[0])
+            # A partial OCR read must never turn into the wrong currency: when only
+            # one button's price decoded, its x position determines whether it was
+            # the gold (left) or elixir (right) button.
+            try:
+                gold_btn_x = self.config.get_point('wallupg_gold')[0]
+                elixir_btn_x = self.config.get_point('wallupg_elixir')[0]
+                boundary_x = (gold_btn_x + elixir_btn_x) / 2
+            except Exception:
+                boundary_x = w * 0.5
+            gold_matches = sorted(m for m in matches if m[0] < boundary_x)
+            elixir_matches = sorted(m for m in matches if m[0] >= boundary_x)
+            preferred = preferred_wall_payment_resource(gold, elixir, target_cost, prefer_fuller = getattr(self, '_upgrade_order', None) == 'cheapest')
+            payment_order = []
+            if preferred:
+                payment_order.append(preferred)
+            other = 'gold' if preferred == 'elixir' else 'elixir'
+            other_amount = gold if other == 'gold' else elixir
+            if resource_can_pay(other_amount, target_cost) and other not in payment_order:
+                payment_order.append(other)
+            for payment in payment_order:
+                if payment == 'gold' and gold_matches:
+                    pick = ('gold', *gold_matches[0])
+                    break
+                if payment == 'elixir' and elixir_matches:
+                    pick = ('elixir', *elixir_matches[-1])
+                    break
         else:
             # prices unreadable but bar confirmed a Wall — fixed button points
             try:
@@ -1077,13 +1149,10 @@ deselect, which would eat the upcoming Attack click.'''
             if need <= 0:
                 logger.info('Wall upgrade: wall price unreadable — not spending without a verified cost')
                 return 'skip'
-            for (name, ux, uy) in [('elixir', egx, egy), ('gold', ggx, ggy)]:
-                if ux is None:
-                    continue
-                have = elixir if name == 'elixir' else gold
-                if resource_can_pay(have, need):
-                    pick = (name, ux, uy)
-                    break
+            payment = preferred_wall_payment_resource(gold, elixir, need, prefer_fuller = getattr(self, '_upgrade_order', None) == 'cheapest')
+            points = {'elixir': (egx, egy), 'gold': (ggx, ggy)}
+            if payment in points and points[payment][0] is not None:
+                pick = (payment, *points[payment])
         if pick is None:
             if not valid_resource_amount(gold) or not valid_resource_amount(elixir):
                 logger.info('Wall upgrade: wallet incomplete (gold=%s elixir=%s) — not spending without verified money',
@@ -1231,6 +1300,10 @@ deselect, which would eat the upcoming Attack click.'''
                 res = self._wall_bar_upgrade(target, cost, tuple(wallet))
                 if res == 'bought':
                     bought += 1
+                    # Only failed taps are one-shot. A bought row must be eligible
+                    # again on the immediate rescan — the same verified row is exactly
+                    # what a wall batch buys repeatedly until money runs out.
+                    tried_rows.discard(sig_row)
                     rescan_view = True
                     # No need to reset wall_pass_start - the 3-minute timeout is from pass start
                     spent = getattr(self, '_last_wall_resource', None)
@@ -2165,19 +2238,30 @@ deselect, which would eat the upcoming Attack click.'''
 
 
     def _read_available_loot(self):
-        '''OCR the enemy "Available loot" panel (top-left on the vs screen).
+        '''OCR the enemy "Available loot" panel with consecutive-read agreement.
 
-        Returns ``(gold, elixir, dark)`` or None when unreadable.'''
-        frame = self.window.screenshot()
-        if frame is None:
-            return None
-        self._update_config_size(frame)
-        (fh, fw) = frame.shape[:2]
-        roi = (0, int(fh * 0.085), int(fw * 0.17), int(fh * 0.17))
-        groups = VisionService.extract_grouped_numbers_in_region(frame, roi, white_text = True)
-        if not groups:
-            return None
-        return VisionService.parse_hud_resources_triplet(groups)
+        Returns ``(gold, elixir, dark)`` or None when unreadable. The gate spends a
+        Find a Match fee every time it skips, so a single noisy OCR frame must neither
+        fake a rich base nor needlessly skip a good one.'''
+        previous = None
+        for attempt in range(4):
+            if attempt and self.stop_event.wait(0.3):
+                return None
+            frame = self.window.screenshot()
+            if frame is None:
+                continue
+            self._update_config_size(frame)
+            (fh, fw) = frame.shape[:2]
+            roi = (0, int(fh * 0.085), int(fw * 0.17), int(fh * 0.17))
+            groups = VisionService.extract_grouped_numbers_in_region(frame, roi, white_text = True)
+            triplet = VisionService.parse_available_loot_triplet(groups) if groups else None
+            if triplet is None:
+                previous = None
+                continue
+            if triplet == previous:
+                return triplet
+            previous = triplet
+        return None
 
 
     def _end_battle_to_home(self):
@@ -2220,15 +2304,19 @@ deselect, which would eat the upcoming Attack click.'''
             if not self._min_loot or skips_left <= 0:
                 break
             trip = self._read_available_loot()
-            if trip is None or trip[0] + trip[1] >= self._min_loot:
-                if trip is not None:
-                    logger.info('Loot gate: %s G + %s E available — attacking', f'{trip[0]:,}', f'{trip[1]:,}')
+            if loot_gate_allows(trip, self._min_loot):
+                logger.info('Loot gate: %s G + %s E available — attacking', f'{trip[0]:,}', f'{trip[1]:,}')
                 break
             skips_left -= 1
-            logger.info('Loot gate: %s G + %s E < %s combined — skipping base (%d left)', f'{trip[0]:,}', f'{trip[1]:,}', f'{self._min_loot:,}', skips_left)
+            if trip is None:
+                logger.info('Loot gate: available loot unreadable — not treating it as enough loot; skipping base (%d left)', skips_left)
+                status = 'Skipping base: available loot unreadable'
+            else:
+                logger.info('Loot gate: %s G + %s E < %s combined — skipping base (%d left)', f'{trip[0]:,}', f'{trip[1]:,}', f'{self._min_loot:,}', skips_left)
+                status = f'''Skipping base: {trip[0] + trip[1]:,} loot < {self._min_loot:,}'''
             cb = getattr(self, '_status_callback', None)
             if cb:
-                cb(f'''Skipping base: {trip[0] + trip[1]:,} loot < {self._min_loot:,}''')
+                cb(status)
             if not self._end_battle_to_home():
                 logger.warning('Loot gate: could not leave the base screen — attacking anyway')
                 break
@@ -2856,6 +2944,8 @@ OCR is limited to the right half of the window unless ``region`` is passed expli
             self._check_stop()
             frame = self.window.screenshot()
             if frame is None:
+                if self.stop_event.wait(0.5):
+                    return (None, None)
                 continue
             self._update_config_size(frame)
             if self._battle_rewards.handle(frame):
@@ -2885,6 +2975,8 @@ OCR is limited to the right half of the window unless ``region`` is passed expli
             self._check_stop()
             frame = self.window.screenshot()
             if frame is None:
+                if self.stop_event.wait(0.5):
+                    return (None, None)
                 continue
             self._update_config_size(frame)
             if self._battle_rewards.handle(frame):

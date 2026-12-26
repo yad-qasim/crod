@@ -72,13 +72,30 @@ def read_village_state(frame):
     return state
 
 
+HUD_GOLD_ELIXIR_PLAUSIBLE_MAX = 60_000_000  # storage cap + season-bank overflow headroom
+HUD_DARK_PLAUSIBLE_MAX = 1_000_000
+
+
+def plausible_hud_triplet(triplet):
+    '''True when a HUD read is physically plausible, not an OCR digit explosion.'''
+    if triplet is None or len(triplet) != 3:
+        return False
+    try:
+        gold, elixir, dark = (int(v) for v in triplet)
+    except (TypeError, ValueError):
+        return False
+    return (0 <= gold <= HUD_GOLD_ELIXIR_PLAUSIBLE_MAX
+            and 0 <= elixir <= HUD_GOLD_ELIXIR_PLAUSIBLE_MAX
+            and 0 <= dark <= HUD_DARK_PLAUSIBLE_MAX)
+
+
 def read_hud_triplet_stable(capture, wait, attempts = 8):
     '''Top-right HUD (gold, elixir, dark) with consecutive-frame agreement. Single
     reads get corrupted by animations/popups crossing the HUD (live repro: elixir
     read as "115M" — 9 digits against a ~21M cap), but corruption is stochastic:
-    two identical consecutive parses are trustworthy. Returns the triplet or
-    ``None`` when no two consecutive reads agree. Increased attempts to 8 for
-    triple-checking reliability.'''
+    two identical consecutive parses are trustworthy. Implausible digit explosions
+    are rejected even when they repeat. Returns the triplet or ``None`` when no two
+    consecutive reads agree. Increased attempts to 8 for triple-checking reliability.'''
     prev = None
     for i in range(max(2, attempts)):
         if i and wait(0.35):
@@ -87,7 +104,7 @@ def read_hud_triplet_stable(capture, wait, attempts = 8):
         if frame is None or getattr(frame, 'size', 0) == 0:
             continue
         triplet = VisionService.parse_hud_resources_triplet(VisionService.extract_top_right_hud_numbers(frame))
-        if triplet is None:
+        if triplet is None or not plausible_hud_triplet(triplet):
             prev = None
             continue
         if triplet == prev:

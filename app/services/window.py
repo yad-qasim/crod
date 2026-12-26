@@ -249,7 +249,6 @@ fails. Candidates with a CROSVM surface are sorted first.
             (surface_hwnd, _) = self._resolve_surface(cand.top_hwnd, cand.top_class, selection.child_class)
             if not surface_hwnd:
                 continue
-            self.enumerate_windows()
             return surface_hwnd
         return 0
 
@@ -267,7 +266,6 @@ share the title substring, so no outer-class gate is needed.
                 continue
             if name and name not in cand.title.lower():
                 continue
-            self.enumerate_windows()
             return cand.child_hwnd
         return 0
 
@@ -276,7 +274,7 @@ share the title substring, so no outer-class gate is needed.
         '''
 Outer window size in pixels (``GetWindowRect``), same basis as :meth:`screenshot`.
 '''
-        if not self.hwnd and self.find_window():
+        if not self.hwnd and not self.find_window():
             return None
 
         try:
@@ -323,9 +321,13 @@ Outer window size in pixels (``GetWindowRect``), same basis as :meth:`screenshot
 
 
     def _capture(self):
-        if not self.hwnd and self.find_window():
+        if not self.hwnd and not self.find_window():
             return None
 
+        hwndDC = None
+        mfcDC = None
+        hbitmap = None
+        old_bitmap = None
         try:
             rect = wintypes.RECT()
             self.user32.GetWindowRect(self.hwnd, ctypes.byref(rect))
@@ -334,9 +336,13 @@ Outer window size in pixels (``GetWindowRect``), same basis as :meth:`screenshot
             if width <= 0 or height <= 0:
                 return None
             hwndDC = self.user32.GetWindowDC(self.hwnd)
+            if not hwndDC:
+                return None
             mfcDC = self.gdi32.CreateCompatibleDC(hwndDC)
             hbitmap = self.gdi32.CreateCompatibleBitmap(hwndDC, width, height)
-            self.gdi32.SelectObject(mfcDC, hbitmap)
+            if not mfcDC or not hbitmap:
+                return None
+            old_bitmap = self.gdi32.SelectObject(mfcDC, hbitmap)
             PW_RENDERFULLCONTENT = 2
             self.user32.PrintWindow(self.hwnd, mfcDC, PW_RENDERFULLCONTENT)
 
@@ -363,19 +369,29 @@ Outer window size in pixels (``GetWindowRect``), same basis as :meth:`screenshot
             bmi.biCompression = 0
             buf_size = width * height * 4
             buffer = (ctypes.c_byte * buf_size)()  # [recovered: decompiler dropped the array-type parens; caused every capture to fail]
-            self.gdi32.GetDIBits(hwndDC, hbitmap, 0, height, ctypes.byref(buffer), ctypes.byref(bmi), 0)
+            rows = self.gdi32.GetDIBits(hwndDC, hbitmap, 0, height, ctypes.byref(buffer), ctypes.byref(bmi), 0)
+            if not rows:
+                return None
             img = Image.frombuffer('RGBA', (width, height), bytes(buffer), 'raw', 'BGRA', 0, 1)
             frame = np.array(img)
             if frame.shape[2] == 4:
-                frame = cv2.cvtColor(frame, cv2.COLOR_RGBA2BGR)
-            else:
-                frame = cv2.cvtColor(frame, cv2.COLOR_RGB2BGR)
-            self.gdi32.DeleteObject(hbitmap)
-            self.gdi32.DeleteDC(mfcDC)
-            self.user32.ReleaseDC(self.hwnd, hwndDC)
-            return frame
+                return cv2.cvtColor(frame, cv2.COLOR_RGBA2BGR)
+            return cv2.cvtColor(frame, cv2.COLOR_RGB2BGR)
         except Exception as e:
-            logger.error(f'''Screenshot failed: {e}''')
+            logger.error('Screenshot failed: %s', e)
             return None
-            e = None
-            del e
+        finally:
+            # A bitmap cannot be deleted while selected into a DC. Restore first and
+            # clean up even when PrintWindow/GetDIBits fails; the farming loop captures
+            # thousands of frames, so one leaked bitmap per frame becomes a GDI crash.
+            try:
+                if mfcDC and old_bitmap:
+                    self.gdi32.SelectObject(mfcDC, old_bitmap)
+                if hbitmap:
+                    self.gdi32.DeleteObject(hbitmap)
+                if mfcDC:
+                    self.gdi32.DeleteDC(mfcDC)
+                if hwndDC:
+                    self.user32.ReleaseDC(self.hwnd, hwndDC)
+            except Exception:
+                logger.debug('Screenshot GDI cleanup failed', exc_info=True)

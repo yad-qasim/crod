@@ -1,7 +1,8 @@
 '''Run page — attack, schedule, modes, live status, controls.'''
 from __future__ import annotations
+import threading
 from typing import Callable, List, Optional
-from PySide6.QtCore import QSettings, Qt, QTimer
+from PySide6.QtCore import QSettings, Qt, QTimer, Signal
 from PySide6.QtWidgets import QButtonGroup, QGridLayout, QHBoxLayout, QLabel, QMessageBox, QScrollArea, QSpinBox, QVBoxLayout, QWidget
 from app.config import check_game_window_aspect_for_start
 from app.ui.qt._constants import ATTACK_STRATEGIES, BUILDER_BASE_ATTACK_STRATEGIES, BUILDER_BASE_ATTACK_STRATEGIES_UNDER_DEV, BUILDER_BASE_PRIORITISE_LABELS
@@ -9,9 +10,14 @@ from app.ui.qt.bot_controller import BotController
 from app.ui.qt.dialogs import RankedAttackConfirmDialog, show_bb_prioritise_help, show_error, show_under_development
 from app.ui.qt.theme import SPACING, TOKENS
 from app.ui.qt.widgets import Card, HelpButton, PageSubtitle, PageTitle, SectionTitle, StepperButton, ToggleSwitch, chip_button, danger_button, neutral_button, primary_button, segment_button
+from app.utils.logger import setup_logger
 from app.utils.player_list_store import PlayerEntry, load_players
 
+logger = setup_logger('RunPage')
+
 class RunPage(QWidget):
+    gameLaunchFinished = Signal(bool)
+
     _STRATEGY_LABELS = [
         'Valkyries',
         'Sneaky Goblins',
@@ -69,6 +75,10 @@ class RunPage(QWidget):
         self._controller.stateChanged.connect(self._on_state_changed)
         self._controller.lootChanged.connect(self._on_loot_changed)
         self._controller.statusChanged.connect(self._on_status_line)
+        self.gameLaunchFinished.connect(self._finish_start_after_launch)
+        self._launch_pending = False
+        self._launch_payload = None
+        self._launch_thread = None
 
 
     def _build_village_selector(self):
@@ -194,7 +204,7 @@ class RunPage(QWidget):
         self._star_bonus = ToggleSwitch('Star Bonus', parent = card)
         self._star_bonus.toggled.connect(self._on_star_bonus_toggle)
         card.card_layout.addWidget(self._star_bonus)
-        self._until_maxed = ToggleSwitch('Run until maxed (no time limit)', parent = card)
+        self._until_maxed = ToggleSwitch('Run until maxed (smart daily schedule)', parent = card)
         self._until_maxed.toggled.connect(self._on_until_maxed_toggle)
         card.card_layout.addWidget(self._until_maxed)
         until_hint = QLabel('Farms ~9h/day in randomized blocks — the app opens and closes Clash by itself around each one, so there is no fixed daily pattern. Runs until you press Stop; a fresh schedule is drawn every day.')
@@ -317,7 +327,7 @@ class RunPage(QWidget):
         upg_grid.setColumnStretch(0, 1)
         upg_grid.setColumnStretch(1, 1)
         card.card_layout.addLayout(upg_grid)
-        upg_hint = QLabel('Maxer starts the cheapest affordable upgrade with your loot (never the Town Hall); Rusher grabs the Town Hall the moment it is affordable. Dry run only logs what it would start. Works at any Town Hall level. Reserve builders for walls in Settings.')
+        upg_hint = QLabel('Maxer starts affordable upgrades without touching the Town Hall; Rusher grabs the Town Hall the moment it is affordable. Both follow the cheapest/priciest ordering chosen in Settings. Dry run only logs what it would start. Reserve builders for walls in Settings.')
         upg_hint.setWordWrap(True)
         upg_hint.setStyleSheet(f'''color: {TOKENS['text_muted']};''')
         card.card_layout.addWidget(upg_hint)
@@ -327,12 +337,18 @@ class RunPage(QWidget):
         card.card_layout.addWidget(self._upgrade_walls)
         mr_row = QHBoxLayout()
         self._multi_run = ToggleSwitch('Multi-run', parent = card)
+        self._multi_run.toggled.connect(self._on_multi_run_toggle)
+        self._multi_run.setToolTip('Timed rotation across enabled players. Run until maxed is a single-player schedule.')
         mr_row.addWidget(self._multi_run)
         mr_row.addStretch()
         edit_players = neutral_button('Edit player list', parent = card)
         edit_players.clicked.connect((lambda : self._navigate_to('players')))
         mr_row.addWidget(edit_players)
         card.card_layout.addLayout(mr_row)
+        mr_hint = QLabel('Multi-run rotates players for the selected timed duration. Run until maxed is a single-player daily schedule.')
+        mr_hint.setWordWrap(True)
+        mr_hint.setStyleSheet(f'''color: {TOKENS['text_faint']}; font-size: 11px;''')
+        card.card_layout.addWidget(mr_hint)
         return card
 
 
@@ -528,6 +544,16 @@ class RunPage(QWidget):
     def _on_until_maxed_toggle(self, checked):
         if checked and self._star_bonus.isChecked():
             self._star_bonus.setChecked(False)
+        if checked and getattr(self, '_multi_run', None) is not None and self._multi_run.isChecked():
+            self._multi_run.setChecked(False)
+        self._update_duration_enabled()
+
+
+    def _on_multi_run_toggle(self, checked):
+        if checked and getattr(self, '_until_maxed', None) is not None and self._until_maxed.isChecked():
+            self._until_maxed.setChecked(False)
+        if getattr(self, '_until_maxed', None) is not None:
+            self._until_maxed.setEnabled(not checked)
         self._update_duration_enabled()
 
 
@@ -604,7 +630,8 @@ class RunPage(QWidget):
 
 
     def start_bot(self):
-        if self._controller.is_running() or self._controller.is_scheduled_running():
+        if (self._controller.is_running() or self._controller.is_scheduled_running()
+                or self._launch_pending):
             return None
         builder_base = self._is_builder_base()
         method = self._get_method()
@@ -625,17 +652,8 @@ class RunPage(QWidget):
                 upgrade_walls = self._upgrade_walls.isChecked(),
                 auto_upgrade = self._get_auto_upgrade_mode())
             return None
-        # Normal timed run — launch the game first if it isn't open.
-        from app.services.game_window import ensure_coc_open
-        if not ensure_coc_open(settle_s = 20):
-            show_error(self.window(), 'Crod', 'Could not open or find Clash of Clans (Google Play Games).')
-            return None
-        if not check_game_window_aspect_for_start(parent = self.window(), on_configure = (lambda : self._navigate_to('settings'))):
-            return None
         if star_bonus:
             mins = 5
-        elif until_maxed:
-            mins = 0
         else:
             mins = self._get_minutes()
             if mins <= 0 or mins > 999:
@@ -648,8 +666,54 @@ class RunPage(QWidget):
                 return None
         if builder_base and self._get_bb_prioritise() == 'elixir' and not self._confirm_bb_elixir_prioritise():  # [recovered: decompiler inverted both conditions]
             return None
+
+        # Launch/settle the game off the UI thread. Doing this synchronously used to
+        # freeze every page for 20+ seconds whenever Start had to open Google Play Games.
+        self._launch_payload = dict(
+            method = method,
+            minutes = mins,
+            star_bonus = star_bonus,
+            ranked_fill = ranked_fill,
+            upgrade_walls = False if builder_base else self._upgrade_walls.isChecked(),
+            multi_run_players = multi_arg,
+            builder_base = builder_base,
+            loot_prioritise = self._get_bb_prioritise() if builder_base else 'both',
+            auto_upgrade = 'off' if builder_base else self._get_auto_upgrade_mode())
+        self._launch_pending = True
+        self._btn_start.setEnabled(False)
+        self._stat_note.setText('Opening Clash of Clans — the app will start automatically when the game is ready.')
+
+        def launch_worker():
+            from app.services.game_window import ensure_coc_open
+            try:
+                ok = bool(ensure_coc_open(settle_s = 20))
+            except Exception:
+                logger.exception('Could not launch or prepare Clash of Clans')
+                ok = False
+            self.gameLaunchFinished.emit(ok)
+
+        self._launch_thread = threading.Thread(target = launch_worker, daemon = True, name = 'CocLauncher')
+        self._launch_thread.start()
+
+
+    def _finish_start_after_launch(self, ok):
+        payload = self._launch_payload
+        self._launch_payload = None
+        self._launch_pending = False
+        if payload is None:
+            return None
+        if not ok:
+            self._btn_start.setEnabled(True)
+            self._stat_note.setText('Start the bot to see live village state here. Builders / lab / storages update while Auto upgrade is on.')
+            show_error(self.window(), 'Crod', 'Could not open or find Clash of Clans (Google Play Games).')
+            return None
+        if self._controller.is_running() or self._controller.is_scheduled_running():
+            return None
+        if not check_game_window_aspect_for_start(parent = self.window(), on_configure = (lambda : self._navigate_to('settings'))):
+            self._btn_start.setEnabled(True)
+            return None
         self._save_choices()
-        self._controller.start(method = method, minutes = mins, star_bonus = star_bonus, ranked_fill = ranked_fill, upgrade_walls = False if builder_base else self._upgrade_walls.isChecked(), multi_run_players = multi_arg, builder_base = builder_base, loot_prioritise = self._get_bb_prioritise() if builder_base else 'both', auto_upgrade = 'off' if builder_base else self._get_auto_upgrade_mode())
+        self._controller.start(**payload)
 
 
     def is_star_bonus_enabled(self):
@@ -665,7 +729,7 @@ class RunPage(QWidget):
     def apply_autostart(self, minutes, upgrade_walls, auto_upgrade = 'off'):
         '''CLI ``--autostart``: Home Village run with the given duration (``0`` =
         run until maxed), wall toggle, and auto-upgrade mode (off|dry|maxer|rusher).'''
-        if self._controller.is_running():
+        if self._controller.is_running() or self._controller.is_scheduled_running():
             return None
         self._star_bonus.setChecked(False)
         self._until_maxed.setChecked(minutes <= 0)
@@ -677,7 +741,7 @@ class RunPage(QWidget):
 
 
     def request_stop_from_taskbar(self):
-        if self._controller.is_running():
+        if self._controller.is_running() or self._controller.is_scheduled_running():
             self._controller.stop()
             return None
 

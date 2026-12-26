@@ -15,7 +15,7 @@ Usage:
     python farm_scheduler.py --dry-run    # print today's plan, exit
     python farm_scheduler.py --test-cycle # one short end-to-end cycle, exit
 
-State lives in farm_schedule.json next to this file (survives restarts:
+State lives in the shared Crod user-data farm_schedule.json (survives restarts:
 today's plan stays today's plan). Logs to farm_scheduler.log + console.
 '''
 from __future__ import annotations
@@ -24,13 +24,13 @@ import argparse
 import ctypes
 import ctypes.wintypes as wintypes
 import datetime as dt
-import json
 import logging
-import random
 import subprocess
 import sys
 import time
 from pathlib import Path
+
+from app.core.daily_scheduler import load_plan
 
 # ---------------------------------------------------------------------------
 # Config — tweak these, not the logic below.
@@ -41,28 +41,16 @@ COC_SHORTCUT = (
     Path.home()
     / 'AppData/Roaming/Microsoft/Windows/Start Menu/Programs/Google Play Games/Clash of Clans.lnk'
 )
-STATE_FILE = BOT_DIR / 'farm_schedule.json'
 LOG_FILE = BOT_DIR / 'farm_scheduler.log'
 
 COC_TITLE_PREFIX = 'Clash of Clans'   # real title is 'Clash of Clans - <player>'
 BOT_TITLE_PREFIX = 'Crod'
-
-PLAY_MINUTES_LO = 510          # daily play budget: ~8.5h
-PLAY_MINUTES_HI = 570          #                    ..9.5h (avg ~9h)
-BLOCK_MIN_LO = 90              # shortest block 1.5h
-BLOCK_MAX_HI = 210             # longest block 3.5h
-BLOCKS_LO, BLOCKS_HI = 3, 4
-GAP_MIN_MINUTES = 45           # minimum off-time between blocks
-LIGHT_DAY_CHANCE = 0.15        # ~15% of days run a short ~4h day instead
-LIGHT_MINUTES_LO, LIGHT_MINUTES_HI = 210, 300
 
 GAME_WINDOW_TIMEOUT_S = 240    # wait this long for CoC to appear after launch
 GAME_SETTLE_S = 25             # let the village load before the bot starts
 GAME_CLOSE_TIMEOUT_S = 90
 POLL_S = 30                    # main-loop tick
 MIN_REMAINING_MINUTES = 30
-AWAKE_START_H = 8              # believable awake window: blocks ~8AM-midnight
-AWAKE_END_M = 24 * 60     # skip a block with less than this left
 
 # ---------------------------------------------------------------------------
 
@@ -221,71 +209,10 @@ def bot_start(minutes):
 # ---------------------------------------------------------------------------
 # Schedule generation
 
-def _rand_blocks(total_minutes):
-    '''Split `total_minutes` into 3-4 blocks within the per-block bounds.'''
-    for _ in range(200):
-        k = random.randint(BLOCKS_LO, BLOCKS_HI)
-        parts = [random.uniform(BLOCK_MIN_LO, BLOCK_MAX_HI) for _ in range(k)]
-        scale = total_minutes / sum(parts)
-        parts = [p * scale for p in parts]
-        if all(BLOCK_MIN_LO * 0.7 <= p <= BLOCK_MAX_HI * 1.3 for p in parts):
-            return [max(45, round(p)) for p in parts]
-    return [total_minutes // 3] * 3
-
-
-def generate_plan(day):
-    '''Random block schedule for a calendar day → list of (start, end) datetimes.'''
-    if random.random() < LIGHT_DAY_CHANCE:
-        total = random.randint(LIGHT_MINUTES_LO, LIGHT_MINUTES_HI)
-        kind = f'light day ({total}min)'
-    else:
-        total = random.randint(PLAY_MINUTES_LO, PLAY_MINUTES_HI)
-        kind = f'normal day ({total}min)'
-    durations = _rand_blocks(total)
-    day_start = dt.datetime.combine(day, dt.time())
-    # Even scatter across the whole 24h: the day is split into k equal slices and
-    # each block lands at a random offset inside ITS slice — blocks can never
-    # cluster together, gaps stay proportional all day. Half of GAP_MIN_MINUTES
-    # is kept as breathing room at each slice edge so neighbours can't touch.
-    k = len(durations)
-    seg = (24 * 60) // k
-    half_gap = GAP_MIN_MINUTES // 2
-    blocks = []
-    for i, dur in enumerate(durations):
-        lo = i * seg + (half_gap if i else 0)
-        hi = (i + 1) * seg - dur - (half_gap if i + 1 < k else 0)
-        if hi < lo:
-            start_min = max(0, i * seg + max(0, (seg - dur) // 2))
-        else:
-            start_min = random.randint(lo, hi)
-        start = day_start + dt.timedelta(minutes=start_min)
-        end = start + dt.timedelta(minutes=dur)
-        blocks.append((start, end))
-    log.info('Generated %s: %s', kind,
-             ' | '.join(f'{s:%H:%M}-{e:%H:%M}' for s, e in blocks))
-    return blocks
-
-
-def load_plan(day):
-    '''Today's plan from disk, or generate + persist a fresh one.'''
-    if STATE_FILE.is_file():
-        try:
-            raw = json.loads(STATE_FILE.read_text(encoding='utf-8'))
-            if raw.get('date') == day.isoformat():
-                blocks = [
-                    (dt.datetime.fromisoformat(b['start']), dt.datetime.fromisoformat(b['end']))
-                    for b in raw['blocks']]
-                log.info('Loaded saved plan for %s: %s', day,
-                         ' | '.join(f'{s:%H:%M}-{e:%H:%M}' for s, e in blocks))
-                return blocks
-        except (json.JSONDecodeError, KeyError, ValueError):
-            pass
-    blocks = generate_plan(day)
-    STATE_FILE.write_text(json.dumps({
-        'date': day.isoformat(),
-        'blocks': [{'start': s.isoformat(), 'end': e.isoformat()} for s, e in blocks],
-    }, indent=2), encoding='utf-8')
-    return blocks
+# The standalone scheduler and the in-app "Run until maxed" scheduler deliberately
+# share one implementation and one persisted plan. Keeping a second random-block
+# algorithm here previously let their awake windows, gap rules, and migration
+# behavior drift apart.
 
 
 # ---------------------------------------------------------------------------

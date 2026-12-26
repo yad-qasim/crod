@@ -5,7 +5,7 @@ import shutil
 import sys
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from app.utils.common import ensure_dir, get_user_app_data_dir
+from app.utils.common import ensure_dir, get_user_app_data_dir, write_json_atomic
 
 @dataclass
 class PlayerEntry:
@@ -60,4 +60,4 @@ def save_players(players):
     path = get_player_list_path()
     path.parent.mkdir(parents = True, exist_ok = True)
     data = [asdict(p) for p in players]
-    path.write_text(json.dumps(data, indent = 2), encoding = 'utf-8')
+    write_json_atomic(path, data)

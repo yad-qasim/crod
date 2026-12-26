@@ -52,14 +52,9 @@ Settings → Game window) so they can pick the correct window manually.
                 return None
             return None
         return None
-    except Exception:
-        e = None
-        logger.error(f'''Could not show window-not-found dialog: {e}''')
-        e = None
-        del e
+    except Exception as exc:
+        logger.error('Could not show window-not-found dialog: %s', exc)
         return None
-        e = None
-        del e
 
 
 
@@ -89,27 +84,10 @@ is an optional callback used by the window-not-found dialog's 'Open configuratio
         from PySide6.QtWidgets import QMessageBox
         msg = 'Aspect ratio not supported (resize the game window to ~16:9 or ~16:10).'
         QMessageBox.critical(parent, 'Crod', msg)
-
-        try:
-            return False
-        except Exception:
-            e = None
-            logger.warning(f'''Could not probe game window for aspect ({e}); allowing start.''')
-            e = None
-            del e
-            return True
-            e = None
-            del e
-
-    except Exception:
-        e = None
-        logger.error(f'''Game window aspect not supported (~{w}x{h}). Could not show dialog: {e}''')
+    except Exception as exc:
+        logger.error('Game window aspect not supported (~%sx%s). Could not show dialog: %s', w, h, exc)
         print('Aspect ratio not supported', file = sys.stderr)
-        e = None
-        del e
-        return False
-        e = None
-        del e
+    return False
 
 
 
@@ -189,28 +167,20 @@ Returns True when the aspect (and on-disk config) actually changed.
 
         try:
             config_path = get_resource_path(f'''templates/{self.aspect_key}/data.json''')
-            with open(config_path, 'r') as f:
+            with open(config_path, 'r', encoding='utf-8') as f:
                 temp_data = json.load(f)
             self.data = temp_data[0] if isinstance(temp_data, list) else temp_data
             logger.info(f'''Loaded config profile {self.aspect_key} (ref {self.ref_width}x{self.ref_height}): {config_path.name}''')
             return None
         except FileNotFoundError:
-            logger.error(f'''data.json not found for aspect {self.aspect_key}!''')
-
-            try:
-
-                try:
-                    raise
-                except json.JSONDecodeError:
-                    logger.error('data.json is invalid JSON!')
-                    raise
-
-            except Exception:
-                e = None
-                logger.error(f'''Error loading config: {e}''')
-                raise
-                e = None
-                del e
+            logger.error('data.json not found for aspect %s!', self.aspect_key)
+            raise
+        except json.JSONDecodeError:
+            logger.error('data.json is invalid JSON for aspect %s!', self.aspect_key)
+            raise
+        except Exception as exc:
+            logger.error('Error loading config for aspect %s: %s', self.aspect_key, exc)
+            raise
 
 
 

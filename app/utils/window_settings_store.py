@@ -7,7 +7,7 @@ or auto-detection picks the wrong window.
 from __future__ import annotations
 import json
 from dataclasses import asdict, dataclass
-from app.utils.common import ensure_dir, get_user_app_data_dir
+from app.utils.common import ensure_dir, get_user_app_data_dir, write_json_atomic
 
 WINDOW_SELECTION_FILENAME = 'window.json'
 
@@ -49,7 +49,7 @@ def save_window_selection(selection):
     path = get_window_selection_path()
     path.parent.mkdir(parents = True, exist_ok = True)
     payload = asdict(selection)
-    path.write_text(json.dumps(payload, indent = 2), encoding = 'utf-8')
+    write_json_atomic(path, payload)
 
 
 def clear_window_selection():

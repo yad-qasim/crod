@@ -45,6 +45,7 @@ The wall system deliberately separates **when to start** from **what to buy**:
 4. **Wallet values must be verified.** Missing or unstable OCR is never treated as unlimited money. Zero is a valid balance; unknown is not.
 5. **Spending uses exact integer units.** User-facing million values are converted with rounding, avoiding floating-point truncation such as `4.3M` becoming `4,299,999`.
 6. **Spending stops when neither verified resource can pay.** The loop then returns to farming instead of clicking blindly.
+7. **Payment currency is deliberate.** Elixir is preferred by default because gold pays the attack-search fee; with cheapest-first ordering, the fuller resource pays when both can afford the wall.
 
 Regression coverage for these rules lives in `tests/test_wall_money.py`.
 
@@ -105,7 +106,7 @@ Run the complete regression suite:
 python -m unittest discover -s tests -v
 ```
 
-The suite covers wall threshold behavior, money conversion, OCR cost normalization, HUD ordering, verified-wallet spending rules, event rewards, upgrade-row reading, red-price vetoes, and crafting confirmation safety.
+The suite covers wall threshold behavior, payment-currency selection, money conversion, OCR cost normalization, HUD ordering, verified-wallet spending rules, loot gates, scheduler invariants, atomic persistence, window-capture cleanup, template completeness, event rewards, upgrade-row reading, red-price vetoes, and crafting confirmation safety.
 
 ## Build the Windows executable
 

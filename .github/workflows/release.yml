@@ -46,9 +46,8 @@ jobs:
             if (-not (Test-Path $required)) { throw "Missing $required after staging" }
           }
 
-      # No UPX on the runner, so PyInstaller skips the spec's upx=True and emits
-      # a larger but uncompressed exe. That is deliberate: UPX is known to corrupt
-      # Qt DLLs, and an oversized exe beats one that will not start.
+      # UPX is deliberately disabled in the spec: it is known to corrupt Qt DLLs,
+      # and an oversized exe beats one that will not start.
       - name: Build Crod.exe
         run: pyinstaller --noconfirm --clean Crod.spec
 

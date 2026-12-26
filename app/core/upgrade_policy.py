@@ -2,8 +2,8 @@
 builder menu, OCR'd resources, and free builders.
 
 Maxer and rusher are one engine with different rules — not two bots:
-- maxer: never touches the Town Hall row; spends on everything else, cheapest first.
-- rusher: takes the Town Hall the moment it is affordable; otherwise cheapest first.
+- maxer: never touches the Town Hall row; spends on everything else in the configured order.
+- rusher: takes the Town Hall the moment it is affordable; otherwise uses the configured order.
 
 Shared invariants: keep ``reserve_builders`` free (walls are the overflow sink for
 the reserved builder — the existing wall flow handles those), and keep a gold buffer

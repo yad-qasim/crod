@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import os
 
 from app.utils.common import ensure_dir, get_user_app_data_dir
 
@@ -32,6 +33,15 @@ def append_session_report(*, seconds, battles, walls, gold, elixir, dark_elixir)
     }
     with open(_report_path(), 'a', encoding='utf-8') as f:
         f.write(json.dumps(rec) + '\n')
+        f.flush()
+        os.fsync(f.fileno())
+
+
+def _nonnegative_int(value):
+    try:
+        return max(0, int(value))
+    except (TypeError, ValueError):
+        return 0
 
 
 def read_sessions():
@@ -44,9 +54,14 @@ def read_sessions():
         if not line:
             continue
         try:
-            out.append(json.loads(line))
+            rec = json.loads(line)
         except json.JSONDecodeError:
             continue
+        if not isinstance(rec, dict) or not isinstance(rec.get('date'), str):
+            continue
+        for key in ('seconds', 'battles', 'walls', 'gold', 'elixir', 'dark_elixir'):
+            rec[key] = _nonnegative_int(rec.get(key, 0))
+        out.append(rec)
     return out
 
 

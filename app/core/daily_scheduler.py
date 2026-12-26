@@ -14,6 +14,8 @@ from __future__ import annotations
 import datetime as dt
 import json
 import random
+import shutil
+import sys
 import threading
 import time
 from pathlib import Path
@@ -22,7 +24,7 @@ from app.services.game_window import (
     coc_close, coc_ensure_visible, coc_find, coc_launch, coc_running,
     coc_wait_window,
 )
-from app.utils.common import get_user_app_data_dir
+from app.utils.common import ensure_dir, get_user_app_data_dir, write_json_atomic
 from app.utils.logger import setup_logger
 
 logger = setup_logger('DailyScheduler')
@@ -55,8 +57,25 @@ def fmt_ampm(t):
     return f"{h}:{t.minute:02d} {'AM' if t.hour < 12 else 'PM'}"
 
 
+def _legacy_plan_paths():
+    '''Pre-GUI scheduler state beside the source tree or executable.'''
+    if getattr(sys, 'frozen', False):
+        return [Path(sys.executable).parent / PLAN_FILE_NAME]
+    return [Path(__file__).resolve().parent.parent.parent / PLAN_FILE_NAME]
+
+
 def _plan_path():
-    return get_user_app_data_dir() / PLAN_FILE_NAME
+    dest = get_user_app_data_dir() / PLAN_FILE_NAME
+    ensure_dir(dest.parent)
+    if not dest.is_file():
+        for legacy in _legacy_plan_paths():
+            try:
+                if legacy.is_file() and legacy.resolve() != dest.resolve():
+                    shutil.copy2(legacy, dest)
+                    break
+            except OSError:
+                continue
+    return dest
 
 
 def _rand_blocks(total_minutes):
@@ -67,7 +86,11 @@ def _rand_blocks(total_minutes):
         parts = [p * scale for p in parts]
         if all(BLOCK_MIN_LO * 0.7 <= p <= BLOCK_MAX_HI * 1.3 for p in parts):
             return [max(45, round(p)) for p in parts]
-    return [total_minutes // 3] * 3
+    base = total_minutes // 3
+    durations = [base] * 3
+    for i in range(total_minutes - sum(durations)):
+        durations[i] += 1
+    return durations
 
 
 def generate_plan(day):
@@ -80,31 +103,55 @@ def generate_plan(day):
         kind = f'normal day ({total}min)'
     durations = _rand_blocks(total)
     day_start = dt.datetime.combine(day, dt.time())
-    # Even scatter across the whole 24h: the day is split into k equal slices and
-    # each block lands at a random offset inside ITS slice — blocks can never
-    # cluster together, gaps stay proportional all day. Half of GAP_MIN_MINUTES
-    # is kept as breathing room at each slice edge so neighbours can't touch.
+    # Scatter inside the believable awake window only. The remaining slack after
+    # play time and mandatory gaps is divided randomly before the first block,
+    # between blocks, and after the final block. This guarantees ordering,
+    # minimum off-time, and a hard midnight end while still drifting every day.
     k = len(durations)
-    seg = (24 * 60) // k
-    half_gap = GAP_MIN_MINUTES // 2
+    awake_lo = AWAKE_START_H * 60
+    awake_span = AWAKE_END_M - awake_lo
+    required_gap = GAP_MIN_MINUTES * max(0, k - 1)
+    slack_total = max(0, awake_span - sum(durations) - required_gap)
+    weights = [random.random() + 0.05 for _ in range(k + 1)]
+    weight_sum = sum(weights)
+    slack = [slack_total * w / weight_sum for w in weights]
     blocks = []
+    cursor = awake_lo + slack[0]
     for i, dur in enumerate(durations):
-        lo = i * seg + (half_gap if i else 0)
-        hi = (i + 1) * seg - dur - (half_gap if i + 1 < k else 0)
-        if hi < lo:
-            start_min = max(0, i * seg + max(0, (seg - dur) // 2))
-        else:
-            start_min = random.randint(lo, hi)
+        start_min = int(cursor)
+        end_min = start_min + dur
         start = day_start + dt.timedelta(minutes=start_min)
-        end = start + dt.timedelta(minutes=dur)
+        end = day_start + dt.timedelta(minutes=end_min)
         blocks.append((start, end))
+        if i + 1 < k:
+            cursor = end_min + GAP_MIN_MINUTES + slack[i + 1]
     logger.info('Generated %s: %s', kind,
                 ' | '.join(f'{s:%H:%M}-{e:%H:%M}' for s, e in blocks))
     return blocks
 
 
+def valid_plan(blocks, day):
+    '''True when a persisted plan satisfies the awake-window and gap invariants.'''
+    if not (BLOCKS_LO <= len(blocks) <= BLOCKS_HI):
+        return False
+    total_minutes = sum((end - start).total_seconds() / 60 for start, end in blocks)
+    if not (LIGHT_MINUTES_LO - 5 <= total_minutes <= PLAY_MINUTES_HI + 5):
+        return False
+    day_start = dt.datetime.combine(day, dt.time())
+    awake_start = day_start + dt.timedelta(hours=AWAKE_START_H)
+    midnight = day_start + dt.timedelta(minutes=AWAKE_END_M)
+    previous_end = None
+    for start, end in blocks:
+        if start < awake_start or end > midnight or end <= start:
+            return False
+        if previous_end is not None and (start - previous_end).total_seconds() / 60 < GAP_MIN_MINUTES:
+            return False
+        previous_end = end
+    return True
+
+
 def load_plan(day):
-    '''Today's plan from disk, or generate + persist a fresh one.'''
+    '''Today's valid plan from disk, or generate + persist a fresh one.'''
     path = _plan_path()
     if path.is_file():
         try:
@@ -113,14 +160,16 @@ def load_plan(day):
                 blocks = [
                     (dt.datetime.fromisoformat(b['start']), dt.datetime.fromisoformat(b['end']))
                     for b in raw['blocks']]
-                return blocks
-        except (json.JSONDecodeError, KeyError, ValueError):
+                if valid_plan(blocks, day):
+                    return blocks
+                logger.info('Discarding persisted schedule outside the awake window')
+        except (json.JSONDecodeError, KeyError, ValueError, TypeError):
             pass
     blocks = generate_plan(day)
-    path.write_text(json.dumps({
+    write_json_atomic(path, {
         'date': day.isoformat(),
         'blocks': [{'start': s.isoformat(), 'end': e.isoformat()} for s, e in blocks],
-    }, indent=2), encoding='utf-8')
+    })
     return blocks
 
 
@@ -188,7 +237,8 @@ class DailyScheduler:
         self._start_run()
 
         game_dead_since = None
-        run_relaunched = False
+        relaunch_count = 0
+        next_relaunch_at = 0.0
         while not self._stop.is_set() and dt.datetime.now() < end:
             if coc_find():
                 game_dead_since = None
@@ -199,11 +249,15 @@ class DailyScheduler:
             elif time.monotonic() - game_dead_since > GAME_DEAD_GRACE_S:
                 self._status('CoC stayed dead — ending block early')
                 break
-            if (not run_relaunched and not self._is_run_active()
-                    and not self._stop.is_set()):
-                self._status('Bot stopped mid-block — relaunching')
-                self._start_run()
-                run_relaunched = True
+            if not self._is_run_active() and not self._stop.is_set():
+                now_m = time.monotonic()
+                # A transient startup failure must not idle away the rest of a 2-3h
+                # block, but a tight relaunch loop would spam OpenCV/OCR failures.
+                if relaunch_count < 3 and now_m >= next_relaunch_at:
+                    relaunch_count += 1
+                    self._status(f'Bot stopped mid-block — relaunching ({relaunch_count}/3)')
+                    self._start_run()
+                    next_relaunch_at = now_m + 30
             if self._wait(10):
                 break
 

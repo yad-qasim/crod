@@ -17,7 +17,7 @@ class _PlayerRow(QWidget):
         layout.setContentsMargins(SPACING['md'], SPACING['sm'], SPACING['md'], SPACING['sm'])
         self._name = QLineEdit(entry.name)
         self._name.setPlaceholderText('Username (match in-game)')
-        self._name.setMinimumWidth(240)
+        self._name.setMinimumWidth(150)
         self._name.editingFinished.connect(on_change)
         layout.addWidget(self._name, stretch = 1)
         self._enabled = entry.enabled
@@ -86,11 +86,21 @@ class PlayersPage(QWidget):
         controls.addStretch()
         outer.addLayout(controls)
         self._empty_card = Card()
-        self._empty_card.card_layout.addWidget(SectionTitle('No players yet'))
+        self._empty_card.setMinimumHeight(210)
+        self._empty_card.card_layout.addStretch()
+        empty_mark = QLabel('✦')
+        empty_mark.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        empty_mark.setStyleSheet(f'''color: {TOKENS['gold']}; font-size: 28px;''')
+        self._empty_card.card_layout.addWidget(empty_mark)
+        empty_title = SectionTitle('No players yet')
+        empty_title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._empty_card.card_layout.addWidget(empty_title)
         empty_label = QLabel('Add your first account to build a multi-run rotation. Crod will farm each enabled player in order.')
         empty_label.setWordWrap(True)
+        empty_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         empty_label.setStyleSheet(f'''color: {TOKENS['text_muted']};''')
         self._empty_card.card_layout.addWidget(empty_label)
+        self._empty_card.card_layout.addStretch()
         outer.addWidget(self._empty_card)
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
@@ -168,8 +178,7 @@ class PlayersPage(QWidget):
         new_idx = idx + delta
         if new_idx < 0 or new_idx >= len(self._rows):
             return None
-        self._rows[idx] = self._rows[new_idx]
-        self._rows[new_idx] = self._rows[idx]
+        self._rows[idx], self._rows[new_idx] = self._rows[new_idx], self._rows[idx]
         self._list_layout.removeWidget(row)
         self._list_layout.insertWidget(new_idx, row)
         self._save()

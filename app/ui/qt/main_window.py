@@ -113,6 +113,7 @@ class MainWindow(QMainWindow):
         self._controller.statusChanged.connect(self._on_status)
         self._controller.botStarted.connect(self._on_bot_started_status)
         self._controller.botFinished.connect(self._on_bot_finished)
+        self._controller.scheduleFinished.connect(self._on_schedule_finished)
         self._controller.runningChanged.connect(self._on_running_changed)
 
 
@@ -145,7 +146,7 @@ class MainWindow(QMainWindow):
 
 
     def closeEvent(self, event):
-        if self._controller.is_running():
+        if self._controller.is_running() or self._controller.is_scheduled_running():
             self._controller.stop()
         if not self._taskbar is None:
             self._taskbar.teardown()
@@ -182,6 +183,14 @@ class MainWindow(QMainWindow):
             self._status_label.setText('Star Bonus...')
         else:
             self._status_label.setText('Running...')
+        self._status_label.setStyleSheet(f'''color: {TOKENS['text_muted']};''')
+
+
+    def _on_schedule_finished(self):
+        self._controller.on_bot_finished()
+        if not self._taskbar is None:
+            self._taskbar.set_running(False)
+        self._status_label.setText('Schedule stopped')
         self._status_label.setStyleSheet(f'''color: {TOKENS['text_muted']};''')
 
 

@@ -7,8 +7,9 @@ from __future__ import annotations
 
 import datetime as dt
 from collections import OrderedDict
+from decimal import Decimal, ROUND_HALF_UP
 
-from PySide6.QtCore import QTimer
+from PySide6.QtCore import QTimer, Qt
 from PySide6.QtGui import QFont
 from PySide6.QtWidgets import (
     QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QPlainTextEdit,
@@ -23,7 +24,8 @@ from app.utils.session_report import read_sessions
 def _fmt_num(n):
     n = int(n)
     if n >= 1_000_000:
-        return f'{n / 1_000_000:.1f}M'
+        millions = (Decimal(n) / Decimal(1_000_000)).quantize(Decimal('0.1'), rounding=ROUND_HALF_UP)
+        return f'{millions}M'
     if n >= 10_000:
         return f'{n / 1_000:.0f}k'
     return f'{n:,}'
@@ -47,6 +49,12 @@ def _totals_line(t):
     return (f"{t['sessions']} runs • {t['battles']} battles • {t['walls']} walls • "
             f"{_fmt_num(t['gold'])} G • {_fmt_num(t['elixir'])} E • "
             f"{_fmt_num(t['dark_elixir'])} DE • {_fmt_duration(t['seconds'])}")
+
+
+def sessions_within_days(sessions, today, days):
+    '''Calendar-date rolling window including ``today`` and ``days - 1`` prior days.'''
+    cut = (today - dt.timedelta(days=max(1, days) - 1)).isoformat()
+    return [r for r in sessions if r.get('date', '') >= cut]
 
 
 class StatsPage(QWidget):
@@ -108,9 +116,7 @@ class StatsPage(QWidget):
         today = dt.date.today()
 
         def window(days):
-            cut = (today - dt.timedelta(days=days)).isoformat()
-            return [r for ds in self._by_date.values() for r in ds
-                    if r.get('date', '') >= cut]
+            return sessions_within_days([r for ds in self._by_date.values() for r in ds], today, days)
 
         lines = [
             f"Last 7 days:   {_totals_line(_totals(window(7)))}",
@@ -121,14 +127,14 @@ class StatsPage(QWidget):
         self._totals_label.setText('\n'.join(lines))
 
         cur = self._dates.currentItem()
-        cur_key = cur.data(0x0100) if cur else None  # Qt.UserRole
+        cur_key = cur.data(Qt.ItemDataRole.UserRole) if cur else None
         self._dates.blockSignals(True)
         self._dates.clear()
         for d, recs in self._by_date.items():
             t = _totals(recs)
             item = QListWidgetItem(
                 f"{d}   {t['walls']} walls • {_fmt_num(t['gold'] + t['elixir'])} loot")
-            item.setData(0x0100, d)
+            item.setData(Qt.ItemDataRole.UserRole, d)
             self._dates.addItem(item)
             if d == cur_key:
                 self._dates.setCurrentItem(item)
@@ -136,13 +142,17 @@ class StatsPage(QWidget):
         if self._dates.currentRow() < 0 and self._dates.count():
             self._dates.setCurrentRow(0)
         elif self._dates.count() == 0:
+            empty = QListWidgetItem('No farming days yet')
+            empty.setFlags(Qt.ItemFlag.NoItemFlags)
+            empty.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+            self._dates.addItem(empty)
             self._detail.setPlainText('No runs recorded yet — daily report starts filling in after your first farming block.')
 
     def _show_date(self, row):
         items = self._dates.item(row)
         if not items:
             return
-        d = items.data(0x0100)
+        d = items.data(Qt.ItemDataRole.UserRole)
         recs = self._by_date.get(d, [])
         t = _totals(recs)
         lines = [f'{d}',

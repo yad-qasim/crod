@@ -60,24 +60,23 @@ def _pil_to_hicon(img):
     '''Convert Pillow RGBA image to Windows HICON via temp ICO file.'''
     user32 = ctypes.windll.user32
     (fd, path) = tempfile.mkstemp(suffix = '.ico')
-
     try:
         os.close(fd)
+    except OSError:
+        pass
+    try:
         img.save(path, format = 'ICO', sizes = [
             (img.width, img.height)])
         path_w = os.path.abspath(path)
         hicon = user32.LoadImageW(None, path_w, IMAGE_ICON, img.width, img.height, LR_LOADFROMFILE | LR_DEFAULTSIZE)
         if not hicon:
             raise RuntimeError('LoadImageW failed')
-        os.unlink(path)
-
+        return wintypes.HICON(hicon)
+    finally:
         try:
-            return wintypes.HICON(hicon)
+            os.unlink(path)
         except OSError:
-            return None
-
-    except OSError:
-        pass
+            pass
 
 
 
@@ -145,14 +144,9 @@ class TaskbarThumb:
             self._start_message_hook()
             logger.info('Taskbar thumbnail toolbar initialized (hwnd=%s)', self.hwnd)
             return True
-        except Exception:
-            e = None
-            logger.warning(f'''Failed to create taskbar icons: {e}''')
-            e = None
-            del e
+        except Exception as e:
+            logger.warning('Failed to create taskbar icons: %s', e)
             return False
-            e = None
-            del e
 
 
 
@@ -281,12 +275,15 @@ class TaskbarThumb:
             release(self._taskbar_ptr)
         self._taskbar_ptr = None
         self._original_wndproc = None
-
+        for attr in ('_play_icon', '_stop_icon'):
+            icon = getattr(self, attr, None)
+            if icon:
+                try:
+                    user32.DestroyIcon(icon)
+                except Exception:
+                    logger.debug('Taskbar icon cleanup failed', exc_info=True)
+                setattr(self, attr, None)
         return None
-
-
-        self._taskbar_ptr = None
-        self._original_wndproc = None
 
 
 
